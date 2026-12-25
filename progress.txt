@@ -3,3 +3,23 @@
 [INIT] Workspace directory: C:\Users\mylif\.gemini\antigravity\scratch\lumenwall-studio
 [INIT] Environment verified: Node v24.14.0, npm 11.9.0, Python 3.11.9, git 2.53.0, gh 2.92.0, Vercel CLI 54.13.0, CodeRabbit CLI 0.9.0.
 [STAGE 1] Creating PRD.md, RESEARCH_REVIEW.md, .gitignore, and Vite/React/TS/Tailwind scaffold.
+[STAGE 2] Implemented 6 periodic WebGL2 GLSL shaders (+ 2D Canvas fallback + Eulerian photo warp), WCAG 2.1 contrast analyzer & Auto-Balance Scrim solver, MSE loop optimizer & cosine cross-fade stitcher, HD VP9/VP8 WebM exporter, local companion bridge client, and full native Windows WorkerW desktop engine (desktop/lumenwall_engine.py + Install-LumenWall.ps1).
+[STAGE 2] Empirical verification PASSED:
+  - npx tsc --noEmit: 0 errors
+  - npm run build (vite build): dist/index.html 1.21 kB, CSS 29.16 kB (6.03 kB gzip), JS 292.56 kB (87.53 kB gzip)
+  - npm test (vitest run): 13 / 13 passed
+  - python -m pytest desktop/tests/test_engine.py -v: 17 / 17 passed (non-mutating against live desktop & registry)
+[STAGE 3] Pre-review polish fixes applied:
+  - StudioCanvas.tsx: Reused offscreen video contrast sample canvas (videoSampleCanvasRef) to avoid per-tick GC allocations; moved videoUrl to ref to prevent tearing down WebGL2 context on mode switches.
+  - DesktopConnectModal.tsx: Added Escape key close and backdrop click dismissal.
+  - ControlPanel.tsx: Added explicit htmlFor/id label associations on all studio sliders.
+  - companionBridge.ts: Used arrow replacer functions in String.prototype.replace() to prevent regex replacement token interpolation bugs; escaped backticks, quotes, and $ for PowerShell installer.
+  - Install-LumenWall.ps1: Enforced http/https scheme validation and quote escaping for WallpaperUrl.
+[STAGE 3] CodeRabbit CLI attempt (coderabbit review --agent --committed --base-commit d6e4a169abb711f7abb5b323721e19f9e95e250d):
+  - Rate limit hit: {"errorType":"rate_limit","message":"Rate limit exceeded","metadata":{"isProUser":false,"waitTime":"11 minutes and 43 seconds","policyGuidance":"Limit details: You've used all 3 included reviews currently available."}}
+[STAGE 3] Manual Security / XSS / Memory-Leak / A11y Audit COMPLETED:
+  - XSS: 0 occurrences of dangerouslySetInnerHTML, innerHTML, eval, new Function. Python player HTML escapes title/URI/URL via html.escape(..., quote=True) and sandboxes iframe.
+  - Path Traversal & Command Safety: desktop/lumenwall_engine.py rejects null bytes, URL schemes, '..' segments, unsafe extensions, and out-of-bounds dirs; validates http/https only; caps JSON payloads at 64 KB; binds strictly to 127.0.0.1; restricts CORS origins; zero shell=True.
+  - Memory Leaks: StudioCanvas cancels rAF, disconnects ResizeObserver, calls renderer.dispose() (deletes GPU objects + loses context). App revokes blob URLs. Exporter stops MediaStream tracks and disposes offscreen WebGL2 renderer.
+  - Accessibility: Semantic labels, htmlFor slider associations, aria-modal dialog + Escape close, horizontal overflow locked at 375x812 and 1440x900.
+
