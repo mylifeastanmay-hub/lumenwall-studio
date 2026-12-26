@@ -44,5 +44,13 @@
 
 ## Stage 6: Release & Deployment
 - [x] Verify clean `git status` (no `node_modules`, `dist`, `.vercel`, `__pycache__`, secrets)
-- [ ] Create GitHub repo `mylifeastanmay-hub/lumenwall-studio` and push `main`
-- [ ] Deploy production to Vercel (`vercel --prod --yes`) and verify HTTP 200 live URL
+- [x] Create GitHub repo `mylifeastanmay-hub/lumenwall-studio` and push `main`
+- [x] Deploy production to Vercel (`vercel --prod --yes`) and verify HTTP 200 live URL
+
+## Stage 7: Native Windows 11 24H2/25H2 Frameless GPU Wallpaper Engine (v2.0)
+- [x] Upgrade `desktop/lumenwall_engine.py` to v2.0 with dual-generation Win32 embedding (`Progman -> SHELLDLL_DefView` for Win11 Build ≥26100 + classic `WorkerW` sibling for Win10/23H2)
+- [x] Render all 6 periodic GLSL shaders natively via PyQt6 `QOpenGLWidget` (`#version 330 core` + `opengl32.glDrawArrays`) + OpenCV local video loop + non-OpenGL raster `QWidget` fallback (zero browser window, zero titlebar, zero taskbar button, `WS_EX_TRANSPARENT` click-through)
+- [x] Support instant hot-swap over `POST /api/apply` + magic-byte-validated unique-filename `POST /api/upload-video` (80 MB cap)
+- [x] Update `desktop/Install-LumenWall.ps1` to stop legacy Edge v1 popups, use sibling `pythonw.exe`, verify `PyQt6` + `cv2` with `$LASTEXITCODE`, and register clean startup
+- [x] Update `DesktopConnectModal.tsx`, `companionBridge.ts`, and `types/studio.ts` for v2.0 status badge (`Win11 Progman` / `Win10 WorkerW` / `Progman Root` / `Desktop Host`)
+- [x] Pass `pytest`, `npm test`, `tsc --noEmit`, `vite build`, remediate all CodeRabbit findings, push, redeploy, and verify live Win11 25H2 desktop attachment

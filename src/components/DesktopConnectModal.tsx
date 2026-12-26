@@ -146,8 +146,24 @@ export function DesktopConnectModal({
               <WifiOff className="h-4 w-4 text-slate-400" />
             )}
             <span className="font-semibold text-white">
-              {connected ? `Connected (v${bridgeHealth?.version ?? '1.0.0'})` : 'Local Engine Not Detected'}
+              {connected
+                ? `Connected (${
+                    bridgeHealth?.backend === 'native-opengl' ? 'Native GPU' : 'Engine'
+                  } v${bridgeHealth?.version ?? '2.0.0'})`
+                : 'Local Engine Not Detected'}
             </span>
+            {connected && bridgeHealth?.attached && (
+              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-mono-tech text-[10px] text-sky-200">
+                fused:{' '}
+                {bridgeHealth.attachMode === 'progman_behind_defview'
+                  ? 'Win11 Progman'
+                  : bridgeHealth.attachMode === 'workerw_sibling'
+                  ? 'Win10 WorkerW'
+                  : bridgeHealth.attachMode === 'progman_root'
+                  ? 'Progman Root'
+                  : 'Desktop Host'}
+              </span>
+            )}
             {connected && bridgeHealth?.paused && (
               <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono-tech text-[10px] text-amber-200">
                 paused: {bridgeHealth.pauseReason ?? 'manual'}
@@ -206,7 +222,7 @@ export function DesktopConnectModal({
         ) : (
           <div className="mb-5 space-y-3">
             <p className="text-xs leading-relaxed text-slate-300">
-              Download the ready-to-run Windows <span className="font-mono-tech text-sky-200">WorkerW</span> engine and installer pre-configured with your active <span className="font-mono-tech text-sky-200">{params.shaderId}</span> preset. It embeds fullscreen Edge behind desktop icons, auto-pauses on battery and fullscreen games, and registers clean startup persistence.
+              Download the v2.0 native Windows GPU engine and installer pre-configured with your active <span className="font-mono-tech text-sky-200">{params.shaderId}</span> preset. Zero browser window, zero titlebar, zero taskbar button — it fuses a click-through OpenGL/video canvas directly behind your desktop icons on both Windows 10 &amp; Windows 11 (24H2/25H2), auto-pauses on battery and fullscreen games, and persists across reboots.
             </p>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button

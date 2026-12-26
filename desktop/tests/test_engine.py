@@ -102,17 +102,82 @@ class TestValidationSecurity:
         assert engine_mod.is_allowed_cors_origin("https://evil-site.example") is False
         assert engine_mod.is_allowed_cors_origin("javascript:alert(1)") is False
 
+    def test_parse_preset_from_url(self) -> None:
+        preset = engine_mod.parse_preset_from_url(
+            "https://lumenwall-studio.vercel.app/?wallpaper=1&shader=solar-amber&frost=0.42&disp=0.8&speed=1.5&period=12&hue=45&scrim=0.35"
+        )
+        assert preset["shaderId"] == "solar-amber"
+        assert preset["frostBlur"] == 0.42
+        assert preset["chromaticDispersion"] == 0.8
+        assert preset["refractionSpeed"] == 1.5
+        assert preset["loopPeriod"] == 12
+        assert preset["hueShift"] == 45
+        assert preset["scrimOpacity"] == 0.35
+
+        # Invalid shader & out-of-range values fall back safely
+        safe = engine_mod.parse_preset_from_url(
+            "https://lumenwall-studio.vercel.app/?wallpaper=1&shader=bad&frost=9&period=7&scrim=2"
+        )
+        assert safe["shaderId"] == "obsidian-prism"
+        assert safe["frostBlur"] == 1.0
+        assert safe["loopPeriod"] == 8
+        assert safe["scrimOpacity"] == 0.85
+
+    def test_detect_video_extension_magic_bytes(self) -> None:
+        assert engine_mod.detect_video_extension(b"\x1a\x45\xdf\xa3" + b"\x00" * 20) == ".webm"
+        assert engine_mod.detect_video_extension(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 16) == ".mp4"
+        assert engine_mod.detect_video_extension(b"MZ" + b"\x00" * 30) is None
+        # Reject MIME-only spoofed payload without real EBML header
+        assert engine_mod.detect_video_extension(b"not-a-video-webm-payload", "video/webm") is None
+
+
+class TestDesktopHostResolution:
+    def test_win11_24h2_25h2_progman_behind_defview(self) -> None:
+        host = engine_mod.resolve_desktop_host(
+            progman_hwnd=0x1015E,
+            progman_defview_hwnd=0x10162,
+            progman_workerw_hwnd=0x640D10,
+            top_workerw_sibling_hwnd=0,
+        )
+        assert host == {
+            "mode": "progman_behind_defview",
+            "parent_hwnd": 0x1015E,
+            "insert_after": 0x10162,
+        }
+
+    def test_win10_classic_workerw_sibling(self) -> None:
+        host = engine_mod.resolve_desktop_host(
+            progman_hwnd=0x1015E,
+            progman_defview_hwnd=0,
+            progman_workerw_hwnd=0,
+            top_workerw_sibling_hwnd=0x20400,
+        )
+        assert host == {
+            "mode": "workerw_sibling",
+            "parent_hwnd": 0x20400,
+            "insert_after": 0,
+        }
+
+    def test_progman_root_fallback(self) -> None:
+        host = engine_mod.resolve_desktop_host(0x1015E, 0, 0, 0)
+        assert host == {"mode": "progman_root", "parent_hwnd": 0x1015E, "insert_after": 0}
+        assert engine_mod.resolve_desktop_host(0, 0, 0, 0) is None
+
 
 class TestPowerAndFullscreenPolicy:
     def test_battery_pause_policy(self) -> None:
-        # Unplugged laptop on battery -> pause
-        assert engine_mod.should_pause_for_power(0, 1, 68, pause_on_battery=True) == (True, "battery_power")
+        # Low battery (<=20%) unplugged -> pause
+        assert engine_mod.should_pause_for_power(0, 1, 15, pause_on_battery=True) == (True, "battery_power")
+        # Healthy battery unplugged at default threshold -> keep playing
+        assert engine_mod.should_pause_for_power(0, 1, 68, pause_on_battery=True) == (False, None)
+        # Aggressive threshold pauses at 68%
+        assert engine_mod.should_pause_for_power(0, 1, 68, pause_on_battery=True, low_battery_threshold=100) == (True, "battery_power")
         # Plugged in AC -> run
-        assert engine_mod.should_pause_for_power(1, 1, 68, pause_on_battery=True) == (False, None)
+        assert engine_mod.should_pause_for_power(1, 1, 15, pause_on_battery=True) == (False, None)
         # Desktop PC without battery -> run even if ac_line_status unexpected
         assert engine_mod.should_pause_for_power(0, 128, 255, pause_on_battery=True) == (False, None)
         # Battery pause disabled -> run
-        assert engine_mod.should_pause_for_power(0, 1, 30, pause_on_battery=False) == (False, None)
+        assert engine_mod.should_pause_for_power(0, 1, 10, pause_on_battery=False) == (False, None)
 
     def test_fullscreen_pause_policy(self) -> None:
         # Fullscreen game -> pause
@@ -184,6 +249,31 @@ class TestHttpBridgeEndpoints:
             assert code == 200
             assert health["ok"] is True
             assert health["service"] == "lumenwall-bridge"
+            assert health["version"] == "2.0.0"
+            assert health["backend"] in {"native-opengl", "edge"}
+            assert "active_video" not in health
+
+            # Consecutive same-format video uploads use distinct paths
+            fake_webm = b"\x1a\x45\xdf\xa3" + b"\x00" * 32
+            r1 = urllib.request.Request(
+                f"{base}/api/upload-video",
+                data=fake_webm,
+                headers={"Content-Type": "video/webm"},
+                method="POST",
+            )
+            with urllib.request.urlopen(r1, timeout=3) as resp:
+                up1 = json.loads(resp.read().decode("utf-8"))
+            r2 = urllib.request.Request(
+                f"{base}/api/upload-video",
+                data=fake_webm,
+                headers={"Content-Type": "video/webm"},
+                method="POST",
+            )
+            with urllib.request.urlopen(r2, timeout=3) as resp:
+                up2 = json.loads(resp.read().decode("utf-8"))
+            assert up1["active_video"] != up2["active_video"]
+            assert Path(up1["active_video"]).name.startswith("active_")
+            assert Path(up2["active_video"]).name.startswith("active_")
 
             # Valid apply
             code, applied = _req(
@@ -197,6 +287,17 @@ class TestHttpBridgeEndpoints:
             assert code == 200
             assert applied["active_url"].endswith("shader=aurora-veil")
             assert applied["preset"]["loopPeriod"] == 12
+            assert applied["preset"]["shaderId"] == "aurora-veil"
+
+            # Hot-swap preset via URL alone (no browser respawn)
+            code, swapped = _req(
+                "POST",
+                "/api/apply",
+                {"url": "https://lumenwall-studio.vercel.app/?wallpaper=1&shader=solar-amber&hue=30"},
+            )
+            assert code == 200
+            assert swapped["preset"]["shaderId"] == "solar-amber"
+            assert swapped["preset"]["hueShift"] == 30
 
             # Reject path traversal
             code, err = _req("POST", "/api/apply", {"video": str(tmp_path / ".." / "escape.mp4")})

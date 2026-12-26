@@ -23,7 +23,10 @@ export async function probeBridgeHealth(timeoutMs = 1800): Promise<BridgeHealth>
     const data = (await res.json()) as Record<string, unknown>;
     return {
       connected: true,
-      version: typeof data.version === 'string' ? data.version : '1.0.0',
+      version: typeof data.version === 'string' ? data.version : '2.0.0',
+      backend: typeof data.backend === 'string' ? data.backend : undefined,
+      attached: Boolean(data.attached),
+      attachMode: typeof data.attach_mode === 'string' ? data.attach_mode : null,
       paused: Boolean(data.paused),
       pauseReason: typeof data.pause_reason === 'string' ? data.pause_reason : null,
       activeUrl: typeof data.active_url === 'string' ? data.active_url : null,

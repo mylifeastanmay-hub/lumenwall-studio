@@ -23,3 +23,20 @@
   - Memory Leaks: StudioCanvas cancels rAF, disconnects ResizeObserver, calls renderer.dispose() (deletes GPU objects + loses context). App revokes blob URLs. Exporter stops MediaStream tracks and disposes offscreen WebGL2 renderer.
   - Accessibility: Semantic labels, htmlFor slider associations, aria-modal dialog + Escape close, horizontal overflow locked at 375x812 and 1440x900.
 
+
+
+[2026-12-26] Stage 7 — LumenWall v2.0 Native Windows 10/11 (24H2/25H2) GPU Wallpaper Engine:
+- Fixed Win11 Build 26200 (25H2) raised desktop embedding: SHELLDLL_DefView and WorkerW are direct children of Progman. Engine sets WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, SetParent(hwnd, progman), and SetWindowPos(hwnd, defview, 0, 0, vw, vh, ...) so the live GPU canvas sits strictly behind desktop icons with zero browser window, zero titlebar, and zero taskbar button.
+- Fixed 64-bit ctypes signed-32-bit OverflowError on SetWindowLongW (explicit argtypes/restype with c_uint32 & wintypes.HWND).
+- Fixed PyQt6 QOpenGLContext.functions() crash in paintGL() by calling ctypes.windll.opengl32.glDrawArrays with QVector2D uniforms.
+- Changed default should_pause_for_power low_battery_threshold from 100 to 20 so unplugged laptops at healthy battery continue animating smoothly.
+- Remediated all valid CodeRabbit review findings:
+  1. has_native_pyqt6() checks find_spec("PyQt6") before dotted submodules and handles ImportError/ModuleNotFoundError.
+  2. detect_video_extension() strictly requires EBML or ftyp magic bytes (removed MIME fallback).
+  3. Removed active_video local filesystem path from wildcard-CORS /api/health response.
+  4. _terminate_process() clears Edge attachment metadata and get_status() ties Edge attached flag to process liveness.
+  5. /api/upload-video writes unique active_<uuid12><ext> filenames so same-format hot-swaps reopen cv2.VideoCapture, and _release_video() retires old uploaded files safely.
+  6. Added NativeRasterWallpaperWidget (pure QWidget paintEvent fallback) when QOpenGLWidget cannot initialize a valid GL context.
+  7. Missing cv2 raises an actionable ValueError on native video apply requests.
+  8. Install-LumenWall.ps1 resolves pythonw.exe beside $Python.Source, checks/installs PyQt6 + opencv-python-headless, and checks $LASTEXITCODE.
+  9. DesktopConnectModal.tsx explicitly labels progman_behind_defview, workerw_sibling, progman_root, and unknown modes.

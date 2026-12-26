@@ -125,6 +125,9 @@ export interface ExportProgress {
 export interface BridgeHealth {
   connected: boolean;
   version?: string;
+  backend?: string;
+  attached?: boolean;
+  attachMode?: string | null;
   paused?: boolean;
   pauseReason?: string | null;
   activeUrl?: string | null;
