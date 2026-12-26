@@ -128,6 +128,7 @@ export interface BridgeHealth {
   backend?: string;
   attached?: boolean;
   attachMode?: string | null;
+  osWallpaperSynced?: boolean;
   paused?: boolean;
   pauseReason?: string | null;
   activeUrl?: string | null;
@@ -145,11 +146,17 @@ export interface ResearchPaper {
   identifier: string;
   contribution: string;
   lumenwallRole: string;
-  gapTag: 'Loop Seam' | 'Eulerian Motion' | 'Perceptual Quality' | 'Control & Flow';
+  gapTag:
+    | 'Loop Seam'
+    | 'Eulerian Motion'
+    | 'Optical Flow & VFI'
+    | 'Diffusion & 3D'
+    | 'Perceptual Quality'
+    | 'OS Compositing & Power';
 }
 
 export interface ResearchGapMapping {
-  gapNumber: 1 | 2 | 3;
+  gapNumber: 1 | 2 | 3 | 4 | 5;
   title: string;
   problem: string;
   solution: string;

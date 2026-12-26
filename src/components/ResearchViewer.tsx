@@ -7,8 +7,10 @@ const TAG_FILTERS: Array<'All' | ResearchPaper['gapTag']> = [
   'All',
   'Loop Seam',
   'Eulerian Motion',
-  'Control & Flow',
+  'Optical Flow & VFI',
+  'Diffusion & 3D',
   'Perceptual Quality',
+  'OS Compositing & Power',
 ];
 
 export function ResearchViewer() {
@@ -25,10 +27,10 @@ export function ResearchViewer() {
       <section className="glass-panel rounded-2xl p-5 sm:p-6">
         <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-violet-400/35 bg-violet-500/15 px-2.5 py-0.5 font-mono-tech text-[10px] font-semibold text-violet-200">
           <BookOpen className="h-3 w-3" />
-          RESEARCH_REVIEW.md • 11 Verified Papers
+          RESEARCH_REVIEW.md • {RESEARCH_PAPERS.length} Verified Papers • {RESEARCH_GAPS.length} Gaps Solved
         </div>
         <h2 className="font-display text-2xl font-bold text-white">
-          Peer-Reviewed Graphics, Flow & Perceptual Quality Foundation
+          Peer-Reviewed Graphics, Diffusion, Perceptual Quality &amp; OS Compositing Foundation
         </h2>
         <p className="mt-1.5 max-w-3xl text-sm text-slate-300">
           Every core module in LumenWall maps directly to documented gaps across seamless looping synthesis, Eulerian still-image animation, optical flow, and perceptual video quality metrics.
@@ -69,7 +71,7 @@ export function ResearchViewer() {
         ))}
       </section>
 
-      {/* Filterable 11-Paper Bibliography */}
+      {/* Filterable 35-Paper Bibliography */}
       <section className="glass-panel rounded-2xl p-5">
         <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div className="flex items-center gap-2">

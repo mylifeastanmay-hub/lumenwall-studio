@@ -143,6 +143,7 @@ class TestDesktopHostResolution:
             "mode": "progman_behind_defview",
             "parent_hwnd": 0x1015E,
             "insert_after": 0x10162,
+            "workerw_hwnd": 0x640D10,
         }
 
     def test_win10_classic_workerw_sibling(self) -> None:
@@ -156,12 +157,47 @@ class TestDesktopHostResolution:
             "mode": "workerw_sibling",
             "parent_hwnd": 0x20400,
             "insert_after": 0,
+            "workerw_hwnd": 0x20400,
         }
 
     def test_progman_root_fallback(self) -> None:
         host = engine_mod.resolve_desktop_host(0x1015E, 0, 0, 0)
-        assert host == {"mode": "progman_root", "parent_hwnd": 0x1015E, "insert_after": 0}
+        assert host == {
+            "mode": "progman_root",
+            "parent_hwnd": 0x1015E,
+            "insert_after": 0,
+            "workerw_hwnd": 0,
+        }
         assert engine_mod.resolve_desktop_host(0, 0, 0, 0) is None
+
+    def test_backup_original_wallpaper_never_overwrites(self, tmp_path: Path) -> None:
+        manifest = tmp_path / "orig.json"
+        lw_wall = tmp_path / "os_wallpaper.png"
+        saved1 = engine_mod.backup_original_wallpaper(
+            current_path=r"C:\Users\demo\my_photo.jpg",
+            manifest_path=manifest,
+            lumenwall_wallpaper_path=lw_wall,
+        )
+        assert saved1 == r"C:\Users\demo\my_photo.jpg"
+        # Calling again with LumenWall's own PNG or another photo preserves original
+        saved2 = engine_mod.backup_original_wallpaper(
+            current_path=str(lw_wall),
+            manifest_path=manifest,
+            lumenwall_wallpaper_path=lw_wall,
+        )
+        assert saved2 == r"C:\Users\demo\my_photo.jpg"
+
+    def test_render_keyframe_png_creates_valid_image(self, tmp_path: Path) -> None:
+        out = tmp_path / "wall.png"
+        res = engine_mod.render_keyframe_png(
+            engine_mod.default_preset(),
+            output_path=out,
+            width=320,
+            height=180,
+        )
+        assert res.is_file()
+        assert res.stat().st_size > 1000
+        assert res.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 class TestPowerAndFullscreenPolicy:
@@ -249,9 +285,14 @@ class TestHttpBridgeEndpoints:
             assert code == 200
             assert health["ok"] is True
             assert health["service"] == "lumenwall-bridge"
-            assert health["version"] == "2.0.0"
-            assert health["backend"] in {"native-opengl", "edge"}
+            assert health["version"] == "3.0.0"
+            assert health["backend"] in {"native-layered-gpu", "edge"}
             assert "active_video" not in health
+            assert "os_wallpaper_synced" in health
+
+            # Restore endpoint (non-mutating when enable_desktop_attach=False)
+            code, restored = _req("POST", "/api/restore-wallpaper")
+            assert code == 200 and "ok" in restored
 
             # Consecutive same-format video uploads use distinct paths
             fake_webm = b"\x1a\x45\xdf\xa3" + b"\x00" * 32

@@ -275,7 +275,7 @@ export function App() {
               <strong className="font-display text-slate-200">LumenWall Studio</strong> — Seamless Periodic WebGL2 & Native Windows WorkerW Engine
             </span>
             <span className="font-mono-tech text-[11px]">
-              11-Paper Research Basis • WCAG 2.1 Guard • Bridge 127.0.0.1:47890
+              35-Paper Research Basis • Dual-Layer OS Wallpaper • Bridge 127.0.0.1:47890
             </span>
           </div>
         </footer>

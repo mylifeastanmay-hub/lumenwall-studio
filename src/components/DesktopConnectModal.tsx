@@ -17,6 +17,7 @@ import type { BridgeHealth, StudioParams } from '../types/studio';
 import {
   BRIDGE_BASE_URL,
   applyPresetToBridge,
+  buildDownloadableAppScript,
   buildDownloadableEngineScript,
   buildDownloadableInstallerScript,
   buildWallpaperPlayerUrl,
@@ -79,7 +80,7 @@ export function DesktopConnectModal({
     if (res.ok) void recheck();
   };
 
-  const handleAction = async (action: 'pause' | 'resume' | 'stop') => {
+  const handleAction = async (action: 'pause' | 'resume' | 'stop' | 'restore-wallpaper') => {
     const res = await sendBridgeAction(action);
     setStatusKind(res.ok ? 'ok' : 'err');
     setStatusMsg(res.message);
@@ -148,10 +149,15 @@ export function DesktopConnectModal({
             <span className="font-semibold text-white">
               {connected
                 ? `Connected (${
-                    bridgeHealth?.backend === 'native-opengl' ? 'Native GPU' : 'Engine'
-                  } v${bridgeHealth?.version ?? '2.0.0'})`
+                    bridgeHealth?.backend?.startsWith('native') ? 'Native Dual-Layer GPU' : 'Engine'
+                  } v${bridgeHealth?.version ?? '3.0.0'})`
                 : 'Local Engine Not Detected'}
             </span>
+            {connected && bridgeHealth?.osWallpaperSynced && (
+              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono-tech text-[10px] text-emerald-200">
+                OS wallpaper replaced
+              </span>
+            )}
             {connected && bridgeHealth?.attached && (
               <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-mono-tech text-[10px] text-sky-200">
                 fused:{' '}
@@ -192,7 +198,7 @@ export function DesktopConnectModal({
               <MonitorPlay className="h-4 w-4" />
               Apply Active Shader Behind Desktop Icons
             </button>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <button
                 type="button"
                 onClick={() => handleAction('pause')}
@@ -211,6 +217,13 @@ export function DesktopConnectModal({
               </button>
               <button
                 type="button"
+                onClick={() => handleAction('restore-wallpaper')}
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/10 py-2 text-xs text-amber-200 hover:bg-amber-500/20"
+              >
+                Restore OS
+              </button>
+              <button
+                type="button"
                 onClick={() => handleAction('stop')}
                 className="flex items-center justify-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 py-2 text-xs text-rose-200 hover:bg-rose-500/20"
               >
@@ -222,9 +235,9 @@ export function DesktopConnectModal({
         ) : (
           <div className="mb-5 space-y-3">
             <p className="text-xs leading-relaxed text-slate-300">
-              Download the v2.0 native Windows GPU engine and installer pre-configured with your active <span className="font-mono-tech text-sky-200">{params.shaderId}</span> preset. Zero browser window, zero titlebar, zero taskbar button — it fuses a click-through OpenGL/video canvas directly behind your desktop icons on both Windows 10 &amp; Windows 11 (24H2/25H2), auto-pauses on battery and fullscreen games, and persists across reboots.
+              Download the v3.0 <strong>Standalone Desktop App</strong> + <strong>Dual-Layer Windows Engine</strong> pre-configured with your active <span className="font-mono-tech text-sky-200">{params.shaderId}</span> preset. It literally replaces your real Windows OS wallpaper (<code>SPI_SETDESKWALLPAPER</code>, with 1-click backup/restore) AND runs a <code>WS_EX_LAYERED</code> live GPU shader/video canvas behind your icons on Windows 10 &amp; Windows 11 (24H2/25H2).
             </p>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <button
                 type="button"
                 onClick={() =>
@@ -234,10 +247,24 @@ export function DesktopConnectModal({
                     'text/x-python'
                   )
                 }
-                className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500/90 to-indigo-500/90 px-4 py-2.5 text-xs font-semibold text-white hover:brightness-110"
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500/90 to-indigo-500/90 px-3 py-2.5 text-xs font-semibold text-white hover:brightness-110"
               >
-                <Download className="h-4 w-4" />
-                Download lumenwall_engine.py
+                <Download className="h-3.5 w-3.5" />
+                lumenwall_engine.py
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadTextFile(
+                    buildDownloadableAppScript(),
+                    'lumenwall_app.py',
+                    'text/x-python'
+                  )
+                }
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/20 px-3 py-2.5 text-xs font-semibold text-white hover:bg-sky-500/30"
+              >
+                <Download className="h-3.5 w-3.5" />
+                lumenwall_app.py
               </button>
               <button
                 type="button"
@@ -248,10 +275,10 @@ export function DesktopConnectModal({
                     'text/plain'
                   )
                 }
-                className="flex items-center justify-center gap-2 rounded-xl border border-violet-400/45 bg-violet-500/20 px-4 py-2.5 text-xs font-semibold text-white hover:bg-violet-500/30"
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-violet-400/45 bg-violet-500/20 px-3 py-2.5 text-xs font-semibold text-white hover:bg-violet-500/30"
               >
-                <Download className="h-4 w-4" />
-                Download Install-LumenWall.ps1
+                <Download className="h-3.5 w-3.5" />
+                Install-LumenWall.ps1
               </button>
             </div>
           </div>

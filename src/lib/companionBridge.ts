@@ -1,4 +1,5 @@
 import rawEngineSource from '../../desktop/lumenwall_engine.py?raw';
+import rawAppSource from '../../desktop/lumenwall_app.py?raw';
 import rawInstallerSource from '../../desktop/Install-LumenWall.ps1?raw';
 import type { BridgeHealth, StudioParams } from '../types/studio';
 import { isSafeHttpUrl, serializePresetConfig } from './validation';
@@ -23,10 +24,11 @@ export async function probeBridgeHealth(timeoutMs = 1800): Promise<BridgeHealth>
     const data = (await res.json()) as Record<string, unknown>;
     return {
       connected: true,
-      version: typeof data.version === 'string' ? data.version : '2.0.0',
+      version: typeof data.version === 'string' ? data.version : '3.0.0',
       backend: typeof data.backend === 'string' ? data.backend : undefined,
       attached: Boolean(data.attached),
       attachMode: typeof data.attach_mode === 'string' ? data.attach_mode : null,
+      osWallpaperSynced: Boolean(data.os_wallpaper_synced),
       paused: Boolean(data.paused),
       pauseReason: typeof data.pause_reason === 'string' ? data.pause_reason : null,
       activeUrl: typeof data.active_url === 'string' ? data.active_url : null,
@@ -78,7 +80,7 @@ export async function applyPresetToBridge(
 }
 
 export async function sendBridgeAction(
-  action: 'pause' | 'resume' | 'stop'
+  action: 'pause' | 'resume' | 'stop' | 'restore-wallpaper'
 ): Promise<{ ok: boolean; message: string }> {
   try {
     const res = await fetch(`${BRIDGE_BASE_URL}/api/${action}`, { method: 'POST' });
@@ -124,6 +126,10 @@ export function buildDownloadableEngineScript(wallpaperUrl: string): string {
     /^DEFAULT_WALLPAPER_URL\s*=\s*.*$/m,
     () => `DEFAULT_WALLPAPER_URL = ${safeJsonUrl}`
   );
+}
+
+export function buildDownloadableAppScript(): string {
+  return rawAppSource;
 }
 
 /**

@@ -1,16 +1,23 @@
 """
-LumenWall Studio — Native Windows 10 & 11 (24H2/25H2) GPU Wallpaper Engine v2.0.
+LumenWall Studio — True Dual-Layer Windows 10 & 11 (24H2/25H2) Wallpaper Engine v3.0.
 
-Fuses a true frameless, zero-titlebar, zero-taskbar, click-through GPU canvas
-directly behind Windows desktop icons (SHELLDLL_DefView):
-- Windows 11 24H2/25H2 (Build >= 26100): WS_CHILD of Progman inserted immediately
-  behind SHELLDLL_DefView (in front of child WorkerW).
-- Windows 10 / Windows 11 23H2: WS_CHILD of the top-level sibling WorkerW.
+Solves BOTH Windows 11 24H2/25H2 desktop problems:
+1. Layer 1 (Real OS Wallpaper Replacement):
+   Backs up the user's original HKCU\\Control Panel\\Desktop\\WallPaper ONCE into
+   %LOCALAPPDATA%\\LumenWall\\original_wallpaper.json, renders a crisp native-resolution
+   keyframe PNG (from the active GLSL glassmorphism shader or local video's first frame),
+   and applies it via SystemParametersInfoW(SPI_SETDESKWALLPAPER, ...).
+   Windows Settings -> Personalization -> Background and lock/fallback surfaces literally
+   change to LumenWall — and can be restored in 1 click anytime.
 
-Primary renderer: PyQt6 native GPU QOpenGLWidget running the exact same 6
-mathematically seamless periodic GLSL glassmorphism shaders + OpenCV local
-video loop playback (with smooth QPainter 2D fallback).
-Optional fallback: --backend edge (borderless kiosk Edge) when PyQt6 is absent.
+2. Layer 2 (Win11 24H2/25H2 WS_EX_NOREDIRECTIONBITMAP-Compliant Live Motion Canvas):
+   On Windows 11 24H2/25H2 (Build >= 26100), Progman is created with
+   WS_EX_NOREDIRECTIONBITMAP (0x200000). DWM does not visibly composite a non-layered
+   WS_CHILD OpenGL swapchain under it. v3.0 attaches a pure WS_EX_LAYERED QWidget
+   with SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) sandwiched between
+   SHELLDLL_DefView (icons on top) and WorkerW (pushed strictly behind), driven by an
+   offscreen GPU GLSL 330 core FBO renderer (QOffscreenSurface + QOpenGLFramebufferObject)
+   or OpenCV (cv2.VideoCapture) local HD video loop decoder, plus a 3s Z-order watchdog.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ import json
 import math
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -35,7 +43,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Optional
 
-VERSION = "2.0.0"
+VERSION = "3.0.0"
 DEFAULT_BRIDGE_HOST = "127.0.0.1"
 DEFAULT_BRIDGE_PORT = 47890
 DEFAULT_WALLPAPER_URL = "https://lumenwall-studio.vercel.app/?wallpaper=1&shader=obsidian-prism"
@@ -65,10 +73,13 @@ SHADER_ORDER = [
 ALLOWED_LOOP_PERIODS = frozenset({6, 8, 12})
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE_NAME = "LumenWallEngine"
+DESKTOP_KEY_PATH = r"Control Panel\Desktop"
 
 # Win32 constants
 SPAWN_WORKERW_MSG = 0x052C
 SMTO_NORMAL = 0x0000
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
@@ -88,7 +99,12 @@ WS_SYSMENU = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
+WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
+LWA_ALPHA = 0x00000002
+SPI_SETDESKWALLPAPER = 0x0014
+SPIF_UPDATEINIFILE = 0x0001
+SPIF_SENDCHANGE = 0x0002
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
 SM_CXVIRTUALSCREEN = 78
@@ -115,11 +131,33 @@ class POINT(ctypes.Structure):
 
 
 # ---------------------------------------------------------------------------
+# Storage Paths
+# ---------------------------------------------------------------------------
+
+def default_storage_dir() -> Path:
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        return Path(local_app) / "LumenWall"
+    return Path(tempfile.gettempdir()) / "LumenWall"
+
+
+def default_video_storage_dir() -> Path:
+    return default_storage_dir() / "videos"
+
+
+def default_os_wallpaper_path() -> Path:
+    return default_storage_dir() / "os_wallpaper.png"
+
+
+def default_backup_manifest_path() -> Path:
+    return default_storage_dir() / "original_wallpaper.json"
+
+
+# ---------------------------------------------------------------------------
 # Strict Input Validation & Security Helpers
 # ---------------------------------------------------------------------------
 
 def validate_url(raw_url: str) -> str:
-    """Validate an http/https wallpaper URL and reject unsafe schemes or control chars."""
     if not isinstance(raw_url, str):
         raise ValueError("URL must be a string.")
     cleaned = raw_url.strip()
@@ -129,7 +167,6 @@ def validate_url(raw_url: str) -> str:
         raise ValueError("URL exceeds maximum allowed length.")
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
         raise ValueError("URL contains invalid control characters.")
-
     parsed = urllib.parse.urlparse(cleaned)
     if parsed.scheme.lower() not in {"http", "https"}:
         raise ValueError("Only http and https URLs are permitted.")
@@ -143,7 +180,6 @@ def validate_video_path(
     allowed_dirs: Optional[list[Path]] = None,
     must_exist: bool = False,
 ) -> Path:
-    """Validate a local video path, rejecting null bytes, traversal segments, and unsafe extensions."""
     if not isinstance(raw_path, str):
         raise ValueError("Video path must be a string.")
     cleaned = raw_path.strip()
@@ -153,43 +189,37 @@ def validate_video_path(
         raise ValueError("Video path contains null byte.")
     if "://" in cleaned:
         raise ValueError("Video path must be a local filesystem path, not a URL.")
-
     raw_obj = Path(cleaned)
     if ".." in raw_obj.parts:
         raise ValueError("Path traversal segments ('..') are not allowed.")
-
     resolved = raw_obj.resolve(strict=False)
     if resolved.suffix.lower() not in ALLOWED_VIDEO_EXTENSIONS:
         raise ValueError(
             f"Unsupported video extension '{resolved.suffix}'. Allowed: {sorted(ALLOWED_VIDEO_EXTENSIONS)}"
         )
-
     if allowed_dirs:
         safe_roots = [d.resolve(strict=False) for d in allowed_dirs]
-        inside = False
-        for root in safe_roots:
-            try:
-                resolved.relative_to(root)
-                inside = True
-                break
-            except ValueError:
-                continue
-        if not inside:
+        if not any(_is_relative_to(resolved, root) for root in safe_roots):
             raise ValueError("Video path escapes allowed directory bounds.")
-
     if must_exist and not resolved.is_file():
         raise ValueError(f"Video file does not exist: {resolved}")
     return resolved
 
 
+def _is_relative_to(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 def detect_video_extension(data: bytes, _content_type: str = "") -> Optional[str]:
-    """Validate uploaded video magic bytes strictly to prevent arbitrary file writes."""
+    """Validate uploaded video magic bytes strictly (EBML WebM or ISO BMFF MP4)."""
     if len(data) < 16:
         return None
-    # WebM / Matroska EBML header
     if data[:4] == b"\x1a\x45\xdf\xa3":
         return ".webm"
-    # ISO BMFF (MP4 / MOV / M4V) contains 'ftyp' at bytes 4..8
     if data[4:8] == b"ftyp":
         return ".mp4"
     return None
@@ -219,13 +249,11 @@ def default_preset() -> dict[str, Any]:
 
 
 def validate_preset(raw_preset: Any) -> dict[str, Any]:
-    """Sanitize studio shader preset payload sent from the web studio."""
     if not isinstance(raw_preset, dict):
         return {}
     shader_id = raw_preset.get("shaderId", "obsidian-prism")
     if not isinstance(shader_id, str) or shader_id not in ALLOWED_SHADERS:
         raise ValueError(f"Invalid shaderId: {shader_id!r}")
-
     period_raw = raw_preset.get("loopPeriod", 8)
     try:
         period = int(period_raw)
@@ -233,7 +261,6 @@ def validate_preset(raw_preset: Any) -> dict[str, Any]:
         period = 8
     if period not in ALLOWED_LOOP_PERIODS:
         period = 8
-
     return {
         "shaderId": shader_id,
         "frostBlur": round(_clamp_float(raw_preset.get("frostBlur"), 0.0, 1.0, 0.28), 3),
@@ -255,7 +282,6 @@ def validate_preset(raw_preset: Any) -> dict[str, Any]:
 
 
 def parse_preset_from_url(raw_url: str) -> dict[str, Any]:
-    """Extract and sanitize studio shader uniforms from a LumenWall player URL."""
     validated = validate_url(raw_url)
     parsed = urllib.parse.urlparse(validated)
     qs = urllib.parse.parse_qs(parsed.query)
@@ -267,7 +293,6 @@ def parse_preset_from_url(raw_url: str) -> dict[str, Any]:
     shader = _first("shader", "obsidian-prism")
     if shader not in ALLOWED_SHADERS:
         shader = "obsidian-prism"
-
     return validate_preset(
         {
             "shaderId": shader,
@@ -283,7 +308,6 @@ def parse_preset_from_url(raw_url: str) -> dict[str, Any]:
 
 
 def is_allowed_cors_origin(origin: Optional[str]) -> bool:
-    """Restrict cross-origin bridge calls to local dev origins and LumenWall Vercel deployments."""
     if not origin:
         return False
     try:
@@ -306,17 +330,222 @@ def has_native_pyqt6() -> bool:
             return False
         return bool(
             importlib.util.find_spec("PyQt6.QtWidgets")
-            and importlib.util.find_spec("PyQt6.QtOpenGLWidgets")
+            and importlib.util.find_spec("PyQt6.QtGui")
         )
     except (ImportError, ModuleNotFoundError):
         return False
 
 
-def default_video_storage_dir() -> Path:
-    local_app = os.environ.get("LOCALAPPDATA")
-    if local_app:
-        return Path(local_app) / "LumenWall" / "videos"
-    return Path(tempfile.gettempdir()) / "LumenWall" / "videos"
+# ---------------------------------------------------------------------------
+# Layer 1: Real Windows OS Wallpaper Backup, Keyframe Render, Set & Restore
+# ---------------------------------------------------------------------------
+
+def get_current_os_wallpaper() -> Optional[str]:
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, DESKTOP_KEY_PATH, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, "WallPaper")
+            return str(val) if val else None
+    except FileNotFoundError:
+        return None
+
+
+def backup_original_wallpaper(
+    current_path: Optional[str] = None,
+    manifest_path: Optional[Path] = None,
+    lumenwall_wallpaper_path: Optional[Path] = None,
+) -> Optional[str]:
+    """
+    Persist the user's original OS wallpaper ONCE so LumenWall never overwrites
+    the backup with its own generated os_wallpaper.png.
+    """
+    manifest = manifest_path or default_backup_manifest_path()
+    lw_wall = (lumenwall_wallpaper_path or default_os_wallpaper_path()).resolve(strict=False)
+
+    if manifest.is_file():
+        try:
+            existing = json.loads(manifest.read_text(encoding="utf-8"))
+            saved = existing.get("original_wallpaper")
+            if isinstance(saved, str) and saved:
+                return saved
+        except Exception:
+            pass
+
+    detected = current_path if current_path is not None else get_current_os_wallpaper()
+    if not detected:
+        return None
+    try:
+        det_resolved = Path(detected).resolve(strict=False)
+        if det_resolved == lw_wall:
+            return None
+    except Exception:
+        pass
+
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        json.dumps(
+            {
+                "original_wallpaper": str(detected),
+                "backed_up_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return str(detected)
+
+
+def render_keyframe_png(
+    preset: dict[str, Any],
+    video_path: Optional[Path] = None,
+    output_path: Optional[Path] = None,
+    width: int = 1600,
+    height: int = 900,
+) -> Path:
+    """
+    Render a crisp native-resolution glassmorphism PNG keyframe (from a video's
+    first frame via OpenCV or directly from the shader palette via NumPy/PIL/CV2)
+    so Windows' own static OS wallpaper matches LumenWall immediately.
+    """
+    dest = output_path or default_os_wallpaper_path()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    w = max(64, int(width))
+    h = max(64, int(height))
+
+    # 1. Local video first-frame extraction
+    if video_path is not None and importlib.util.find_spec("cv2") is not None:
+        import cv2  # type: ignore
+
+        cap = cv2.VideoCapture(str(video_path))
+        try:
+            if cap.isOpened():
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    fh, fw = frame.shape[:2]
+                    scale = max(w / max(fw, 1), h / max(fh, 1))
+                    nw, nh = max(w, int(round(fw * scale))), max(h, int(round(fh * scale)))
+                    resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+                    ox = (nw - w) // 2
+                    oy = (nh - h) // 2
+                    cropped = resized[oy : oy + h, ox : ox + w]
+                    scrim = float(preset.get("scrimOpacity", 0.0))
+                    if scrim > 0:
+                        overlay = cropped.copy()
+                        overlay[:, :] = (15, 9, 7)  # BGR for #07090F
+                        cropped = cv2.addWeighted(overlay, scrim, cropped, 1.0 - scrim, 0)
+                    cv2.imwrite(str(dest), cropped)
+                    return dest
+        finally:
+            cap.release()
+
+    # 2. Procedural glassmorphism shader keyframe via PIL/NumPy (fast, headless-safe)
+    from PIL import Image  # type: ignore
+
+    shader_id = str(preset.get("shaderId", "obsidian-prism"))
+    palettes = {
+        "obsidian-prism": ((7, 10, 18), (56, 189, 248), (139, 92, 246), (30, 58, 138)),
+        "aurora-veil": ((6, 8, 16), (34, 211, 238), (167, 139, 250), (45, 212, 191)),
+        "frosted-caustics": ((5, 13, 26), (56, 189, 248), (45, 212, 191), (2, 132, 199)),
+        "iridescent-silk": ((10, 8, 19), (192, 132, 252), (56, 189, 248), (244, 114, 182)),
+        "solar-amber": ((14, 8, 7), (245, 158, 11), (244, 63, 94), (140, 46, 20)),
+        "deep-ocean-bokeh": ((5, 7, 16), (14, 165, 233), (99, 102, 241), (20, 184, 166)),
+    }
+    base, c1, c2, c3 = palettes.get(shader_id, palettes["obsidian-prism"])
+    scrim = _clamp_float(preset.get("scrimOpacity", 0.22), 0.0, 0.85, 0.22)
+    hue_deg = float(preset.get("hueShift", 0.0))
+
+    try:
+        import numpy as np  # type: ignore
+
+        xs = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
+        ys = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
+        aspect = w / max(h, 1)
+        px = xs * aspect
+        py = ys
+
+        # Glass prism diagonal rib & layered aurora lobes
+        wave = np.sin(px * 2.1 + np.cos(py * 1.9) * 1.2) * 0.5 + 0.5
+        ridge = np.power(np.clip(1.0 - np.abs(np.sin((px * 1.6 + py * 0.9 + wave * 0.7) * 2.4)), 0.0, 1.0), 3.0)
+        g1 = np.exp(-1.9 * ((px + 0.45) ** 2 + (py + 0.15) ** 2))
+        g2 = np.exp(-1.7 * ((px - 0.52) ** 2 + (py - 0.20) ** 2))
+        g3 = np.exp(-2.4 * ((px - 0.05) ** 2 + (py + 0.35) ** 2))
+
+        rgb = np.zeros((h, w, 3), dtype=np.float32)
+        for ch in range(3):
+            col = (
+                base[ch]
+                + c1[ch] * (0.68 * g1 + 0.36 * ridge * wave)
+                + c2[ch] * (0.72 * g2 + 0.34 * ridge * (1.0 - wave))
+                + c3[ch] * (0.48 * g3)
+            ) / 255.0
+            # Soft tone compression & scrim
+            col = col / (1.0 + col * 0.32)
+            scrim_ch = (7, 9, 15)[ch] / 255.0
+            col = col * (1.0 - scrim) + scrim_ch * scrim
+            rgb[:, :, ch] = np.clip(col, 0.0, 1.0)
+
+        if abs(hue_deg) > 1.0:
+            ang = math.radians(hue_deg)
+            ca, sa = math.cos(ang), math.sin(ang)
+            k = 1.0 / math.sqrt(3.0)
+            m = np.array(
+                [
+                    [ca + (1 - ca) / 3, (1 - ca) / 3 - sa * k, (1 - ca) / 3 + sa * k],
+                    [(1 - ca) / 3 + sa * k, ca + (1 - ca) / 3, (1 - ca) / 3 - sa * k],
+                    [(1 - ca) / 3 - sa * k, (1 - ca) / 3 + sa * k, ca + (1 - ca) / 3],
+                ],
+                dtype=np.float32,
+            )
+            rgb = np.clip(rgb @ m.T, 0.0, 1.0)
+
+        arr = (rgb * 255.0).astype(np.uint8)
+        Image.fromarray(arr, mode="RGB").save(str(dest), format="PNG")
+    except Exception:
+        img = Image.new("RGB", (w, h), base)
+        img.save(str(dest), format="PNG")
+    return dest
+
+
+def set_os_static_wallpaper(image_path: Path) -> bool:
+    """
+    Replace the actual Windows OS wallpaper via SystemParametersInfoW(SPI_SETDESKWALLPAPER).
+    Updates HKCU\\Control Panel\\Desktop\\WallPaper & Personalization settings immediately.
+    """
+    if sys.platform != "win32":
+        return False
+    target = str(image_path.resolve(strict=False))
+    if not Path(target).is_file():
+        return False
+    u32 = ctypes.windll.user32
+    u32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+    u32.SystemParametersInfoW.restype = wintypes.BOOL
+    ok = bool(
+        u32.SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            target,
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        )
+    )
+    return ok
+
+
+def restore_original_wallpaper(manifest_path: Optional[Path] = None) -> tuple[bool, Optional[str]]:
+    manifest = manifest_path or default_backup_manifest_path()
+    if not manifest.is_file():
+        return False, None
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        original = data.get("original_wallpaper")
+    except Exception:
+        return False, None
+    if not isinstance(original, str) or not original or not Path(original).is_file():
+        return False, None
+    ok = set_os_static_wallpaper(Path(original))
+    return ok, original
 
 
 # ---------------------------------------------------------------------------
@@ -329,13 +558,10 @@ def generate_player_html(
     title: str = "LumenWall Desktop Player",
     scrim_opacity: float = 0.0,
 ) -> str:
-    """Generate a minimal fullscreen HTML5 video or URL player with strict escaping."""
     if bool(video_path) == bool(source_url):
         raise ValueError("Provide exactly one of video_path or source_url.")
-
     safe_title = html.escape(str(title), quote=True)
     safe_scrim = _clamp_float(scrim_opacity, 0.0, 0.85, 0.0)
-
     if video_path is not None:
         safe_uri = html.escape(video_path.resolve(strict=False).as_uri(), quote=True)
         body_markup = (
@@ -350,7 +576,6 @@ def generate_player_html(
             f'sandbox="allow-scripts allow-same-origin"></iframe>'
             f'<div class="scrim" style="background: rgba(7,9,15,{safe_scrim:.2f});"></div>'
         )
-
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -358,15 +583,9 @@ def generate_player_html(
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>{safe_title}</title>
   <style>
-    html, body {{
-      margin: 0; padding: 0; width: 100%; height: 100%;
-      overflow: hidden; background: #07090F;
-    }}
-    video, iframe {{
-      position: fixed; inset: 0; width: 100vw; height: 100vh;
-      border: 0; object-fit: cover; display: block;
-    }}
-    .scrim {{ position: fixed; inset: 0; pointer-events: none; }}
+    html, body {{ margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#07090F; }}
+    video, iframe {{ position:fixed; inset:0; width:100vw; height:100vh; border:0; object-fit:cover; display:block; }}
+    .scrim {{ position:fixed; inset:0; pointer-events:none; }}
   </style>
 </head>
 <body>
@@ -377,7 +596,7 @@ def generate_player_html(
 
 
 def write_player_html(html_text: str, output_dir: Optional[Path] = None) -> Path:
-    base_dir = output_dir or Path(tempfile.gettempdir()) / "LumenWall"
+    base_dir = output_dir or default_storage_dir()
     base_dir.mkdir(parents=True, exist_ok=True)
     player_file = base_dir / "player.html"
     player_file.write_text(html_text, encoding="utf-8")
@@ -395,18 +614,10 @@ def should_pause_for_power(
     pause_on_battery: bool = True,
     low_battery_threshold: int = 20,
 ) -> tuple[bool, Optional[str]]:
-    """
-    Evaluate Win32 SYSTEM_POWER_STATUS fields:
-    - ac_line_status: 0 = offline (battery), 1 = AC online, 255 = unknown
-    - battery_flag: 128 = no system battery, 255 = unknown
-    """
-    if not pause_on_battery:
+    if not pause_on_battery or battery_flag == 128:
         return False, None
-    if battery_flag == 128:
-        return False, None
-    if ac_line_status == 0:
-        if battery_percent <= low_battery_threshold or battery_percent == 255:
-            return True, "battery_power"
+    if ac_line_status == 0 and (battery_percent <= low_battery_threshold or battery_percent == 255):
+        return True, "battery_power"
     return False, None
 
 
@@ -452,38 +663,26 @@ def resolve_desktop_host(
     progman_workerw_hwnd: int,
     top_workerw_sibling_hwnd: int,
 ) -> Optional[dict[str, Any]]:
-    """
-    Pure policy selecting the correct Win32 parent & Z-order insertion handle.
-
-    - Windows 11 24H2/25H2 (Build >= 26100): Raised desktop places BOTH
-      SHELLDLL_DefView and WorkerW as direct children of Progman. Parent onto
-      Progman and insert immediately AFTER (behind) SHELLDLL_DefView.
-    - Windows 10 / Windows 11 23H2: Classic desktop places a sibling WorkerW
-      behind the top-level window owning SHELLDLL_DefView.
-    """
-    if progman_hwnd and progman_defview_hwnd and progman_workerw_hwnd:
-        return {
-            "mode": "progman_behind_defview",
-            "parent_hwnd": int(progman_hwnd),
-            "insert_after": int(progman_defview_hwnd),
-        }
     if progman_hwnd and progman_defview_hwnd:
         return {
             "mode": "progman_behind_defview",
             "parent_hwnd": int(progman_hwnd),
             "insert_after": int(progman_defview_hwnd),
+            "workerw_hwnd": int(progman_workerw_hwnd) if progman_workerw_hwnd else 0,
         }
     if top_workerw_sibling_hwnd:
         return {
             "mode": "workerw_sibling",
             "parent_hwnd": int(top_workerw_sibling_hwnd),
             "insert_after": 0,
+            "workerw_hwnd": int(top_workerw_sibling_hwnd),
         }
     if progman_hwnd:
         return {
             "mode": "progman_root",
             "parent_hwnd": int(progman_hwnd),
             "insert_after": 0,
+            "workerw_hwnd": 0,
         }
     return None
 
@@ -492,7 +691,6 @@ def enable_per_monitor_dpi() -> None:
     if sys.platform != "win32":
         return
     try:
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except Exception:
         try:
@@ -517,6 +715,29 @@ def get_virtual_screen_bounds() -> tuple[int, int, int, int]:
     return (vx, vy, vw, vh)
 
 
+def _configure_u32_prototypes() -> Any:
+    u32 = ctypes.windll.user32
+    u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    u32.GetWindowLongW.restype = ctypes.c_uint32
+    u32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_uint32]
+    u32.SetWindowLongW.restype = ctypes.c_uint32
+    u32.SetParent.argtypes = [wintypes.HWND, wintypes.HWND]
+    u32.SetParent.restype = wintypes.HWND
+    u32.SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.COLORREF, wintypes.BYTE, wintypes.DWORD]
+    u32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+    u32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint,
+    ]
+    u32.SetWindowPos.restype = wintypes.BOOL
+    return u32
+
+
 def _locate_desktop_host() -> Optional[dict[str, Any]]:
     if sys.platform != "win32":
         return None
@@ -525,7 +746,6 @@ def _locate_desktop_host() -> Optional[dict[str, Any]]:
     if not progman:
         return None
 
-    # Ask Progman to initialize raised desktop / WorkerW separation
     result = wintypes.DWORD(0)
     u32.SendMessageTimeoutW(
         progman, SPAWN_WORKERW_MSG, 0xD, 0x1, SMTO_NORMAL, 1000, ctypes.byref(result)
@@ -558,55 +778,13 @@ def _locate_desktop_host() -> Optional[dict[str, Any]]:
     )
 
 
-def attach_window_to_desktop(child_hwnd: int) -> Optional[dict[str, Any]]:
-    """
-    Strip window chrome, remove taskbar/Alt+Tab presence, enable click-through,
-    and fuse child_hwnd directly behind desktop icons (SHELLDLL_DefView).
-    """
+def enforce_desktop_zorder(child_hwnd: int, host: dict[str, Any]) -> None:
     if sys.platform != "win32":
-        return None
-    host = _locate_desktop_host()
-    if not host:
-        return None
-
-    u32 = ctypes.windll.user32
-    # Explicit 64-bit-safe prototypes prevent ctypes signed-32-bit OverflowError
-    u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-    u32.GetWindowLongW.restype = ctypes.c_uint32
-    u32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_uint32]
-    u32.SetWindowLongW.restype = ctypes.c_uint32
-    u32.SetParent.argtypes = [wintypes.HWND, wintypes.HWND]
-    u32.SetParent.restype = wintypes.HWND
-    u32.SetWindowPos.argtypes = [
-        wintypes.HWND,
-        wintypes.HWND,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_uint,
-    ]
-    u32.SetWindowPos.restype = wintypes.BOOL
-
-    parent = int(host["parent_hwnd"])
-    insert_after = int(host["insert_after"])
+        return
+    u32 = _configure_u32_prototypes()
+    insert_after = int(host.get("insert_after", 0))
+    workerw = int(host.get("workerw_hwnd", 0))
     _vx, _vy, vw, vh = get_virtual_screen_bounds()
-
-    # Configure strict WS_CHILD styles (no titlebar, no border, no popup)
-    style = int(u32.GetWindowLongW(child_hwnd, GWL_STYLE)) & 0xFFFFFFFF
-    style &= ~(
-        WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
-    )
-    style |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
-    u32.SetWindowLongW(child_hwnd, GWL_STYLE, ctypes.c_uint32(style & 0xFFFFFFFF))
-
-    # Remove taskbar entry (WS_EX_APPWINDOW) & enable tool/click-through/no-activate
-    ex_style = int(u32.GetWindowLongW(child_hwnd, GWL_EXSTYLE)) & 0xFFFFFFFF
-    ex_style &= ~WS_EX_APPWINDOW
-    ex_style |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
-    u32.SetWindowLongW(child_hwnd, GWL_EXSTYLE, ctypes.c_uint32(ex_style & 0xFFFFFFFF))
-
-    u32.SetParent(child_hwnd, parent)
     u32.SetWindowPos(
         child_hwnd,
         insert_after,
@@ -616,10 +794,54 @@ def attach_window_to_desktop(child_hwnd: int) -> Optional[dict[str, Any]]:
         vh,
         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
     )
+    if host.get("mode") == "progman_behind_defview" and workerw:
+        # Push static WorkerW strictly BEHIND our live layered wallpaper canvas
+        u32.SetWindowPos(
+            workerw,
+            child_hwnd,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+
+
+def attach_window_to_desktop(child_hwnd: int) -> Optional[dict[str, Any]]:
+    """
+    Attach child_hwnd using WS_EX_LAYERED + SetLayeredWindowAttributes(255, LWA_ALPHA)
+    so Windows 11 24H2/25H2 DWM visibly composites it under WS_EX_NOREDIRECTIONBITMAP Progman.
+    """
+    if sys.platform != "win32":
+        return None
+    host = _locate_desktop_host()
+    if not host:
+        return None
+
+    u32 = _configure_u32_prototypes()
+    parent = int(host["parent_hwnd"])
+    _vx, _vy, vw, vh = get_virtual_screen_bounds()
+
+    style = int(u32.GetWindowLongW(child_hwnd, GWL_STYLE)) & 0xFFFFFFFF
+    style &= ~(
+        WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
+    )
+    style |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
+    u32.SetWindowLongW(child_hwnd, GWL_STYLE, ctypes.c_uint32(style & 0xFFFFFFFF))
+
+    ex_style = int(u32.GetWindowLongW(child_hwnd, GWL_EXSTYLE)) & 0xFFFFFFFF
+    ex_style &= ~WS_EX_APPWINDOW
+    ex_style |= WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+    u32.SetWindowLongW(child_hwnd, GWL_EXSTYLE, ctypes.c_uint32(ex_style & 0xFFFFFFFF))
+    u32.SetLayeredWindowAttributes(child_hwnd, 0, 255, LWA_ALPHA)
+
+    u32.SetParent(child_hwnd, parent)
+    enforce_desktop_zorder(child_hwnd, host)
     return {
         "mode": host["mode"],
         "parent_hwnd": parent,
-        "insert_after": insert_after,
+        "insert_after": int(host["insert_after"]),
+        "workerw_hwnd": int(host.get("workerw_hwnd", 0)),
         "width": vw,
         "height": vh,
     }
@@ -687,7 +909,7 @@ def uninstall_startup() -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Win32 Sensors (Power, Foreground Fullscreen, Passive Cursor)
+# Win32 Sensors
 # ---------------------------------------------------------------------------
 
 def _get_win32_power_status() -> tuple[int, int, int]:
@@ -710,12 +932,9 @@ def _get_foreground_state(own_hwnd: Optional[int]) -> tuple[tuple[int, int, int,
         return (0, 0, 0, 0), screen_w, screen_h, True, False
     if own_hwnd and hwnd == own_hwnd:
         return (0, 0, 0, 0), screen_w, screen_h, False, True
-
     class_buf = ctypes.create_unicode_buffer(256)
     u32.GetClassNameW(hwnd, class_buf, 256)
-    class_name = class_buf.value
-    is_shell = class_name in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
-
+    is_shell = class_buf.value in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
     rect = wintypes.RECT()
     if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return (0, 0, 0, 0), screen_w, screen_h, is_shell, False
@@ -726,8 +945,7 @@ def _get_normalized_cursor() -> tuple[float, float]:
     if sys.platform != "win32":
         return (0.0, 0.0)
     pt = POINT()
-    u32 = ctypes.windll.user32
-    if not u32.GetCursorPos(ctypes.byref(pt)):
+    if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
         return (0.0, 0.0)
     vx, vy, vw, vh = get_virtual_screen_bounds()
     nx = ((pt.x - vx) / max(vw, 1)) * 2.0 - 1.0
@@ -767,12 +985,10 @@ def _find_window_for_pid(target_pid: int) -> Optional[int]:
 
 
 # ---------------------------------------------------------------------------
-# Engine Controller (Thread-Safe Hot-Swap State)
+# Engine Controller (Dual-Layer OS Wallpaper + Live Canvas Hot-Swap)
 # ---------------------------------------------------------------------------
 
 class LumenWallEngine:
-    """Manages active wallpaper playback state, pause policy, and desktop embedding."""
-
     def __init__(
         self,
         pause_on_battery: bool = True,
@@ -786,7 +1002,7 @@ class LumenWallEngine:
         self.enable_desktop_attach = enable_desktop_attach
         self.allowed_video_dirs = allowed_video_dirs
         if backend == "auto":
-            self.backend = "native-opengl" if has_native_pyqt6() else "edge"
+            self.backend = "native-layered-gpu" if has_native_pyqt6() else "edge"
         else:
             self.backend = backend
 
@@ -801,9 +1017,12 @@ class LumenWallEngine:
         self.battery_mode = False
         self.attached = False
         self.attach_mode: Optional[str] = None
+        self.os_wallpaper_synced = False
+        self.os_wallpaper_path: Optional[str] = None
         self.stopped = False
         self._process: Optional[subprocess.Popen[bytes]] = None
         self._child_hwnd: Optional[int] = None
+        self._host_info: Optional[dict[str, Any]] = None
         self._stop_event = threading.Event()
         self._monitor_thread: Optional[threading.Thread] = None
 
@@ -811,6 +1030,7 @@ class LumenWallEngine:
         with self._lock:
             self.attached = bool(info)
             self.attach_mode = info.get("mode") if info else None
+            self._host_info = dict(info) if info else None
             self._child_hwnd = hwnd
 
     def snapshot_for_renderer(self) -> dict[str, Any]:
@@ -821,11 +1041,12 @@ class LumenWallEngine:
                 "preset": dict(self.active_preset),
                 "paused": self.paused,
                 "stopped": self.stopped,
+                "host_info": dict(self._host_info) if self._host_info else None,
             }
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
-            if self.backend == "native-opengl":
+            if self.backend.startswith("native"):
                 running = not self.stopped and (self.attached or not self.enable_desktop_attach)
                 attached = self.attached
             else:
@@ -837,6 +1058,8 @@ class LumenWallEngine:
                 "backend": self.backend,
                 "attached": attached,
                 "attach_mode": self.attach_mode if attached else None,
+                "os_wallpaper_synced": self.os_wallpaper_synced,
+                "os_wallpaper_path": self.os_wallpaper_path,
                 "running": running,
                 "paused": self.paused,
                 "pause_reason": self.pause_reason,
@@ -847,6 +1070,21 @@ class LumenWallEngine:
                 "preset": dict(self.active_preset),
                 "platform": sys.platform,
             }
+
+    def _sync_os_wallpaper(self, preset: dict[str, Any], video_path: Optional[Path]) -> None:
+        if not self.enable_desktop_attach or sys.platform != "win32":
+            return
+        try:
+            backup_original_wallpaper()
+            _vx, _vy, vw, vh = get_virtual_screen_bounds()
+            out_png = render_keyframe_png(preset, video_path=video_path, width=vw, height=vh)
+            ok = set_os_static_wallpaper(out_png)
+            with self._lock:
+                self.os_wallpaper_synced = ok
+                self.os_wallpaper_path = str(out_png) if ok else None
+        except Exception:
+            with self._lock:
+                self.os_wallpaper_synced = False
 
     def apply(
         self,
@@ -871,13 +1109,12 @@ class LumenWallEngine:
                 validated_preset = url_preset
         else:
             if (
-                self.backend == "native-opengl"
+                self.backend.startswith("native")
                 and self.enable_desktop_attach
                 and importlib.util.find_spec("cv2") is None
             ):
                 raise ValueError(
-                    "OpenCV (opencv-python) is required for native video wallpaper playback. "
-                    "Run: pip install opencv-python"
+                    "OpenCV (opencv-python-headless) is required for native video playback."
                 )
             validated_video = validate_video_path(
                 video_path or "", allowed_dirs=self.allowed_video_dirs, must_exist=True
@@ -894,10 +1131,22 @@ class LumenWallEngine:
             self.pause_reason = None
             self.stopped = False
 
+        # Layer 1: Literally replace Windows' own static OS wallpaper!
+        self._sync_os_wallpaper(validated_preset, validated_video)
+
         if self.backend == "edge" and self.enable_desktop_attach and sys.platform == "win32":
             self._launch_edge_fallback(validated_url, validated_video, validated_preset)
 
         return self.get_status()
+
+    def restore_wallpaper(self) -> dict[str, Any]:
+        if self.enable_desktop_attach and sys.platform == "win32":
+            ok, orig = restore_original_wallpaper()
+            with self._lock:
+                self.os_wallpaper_synced = False
+                self.os_wallpaper_path = orig if ok else None
+            return {"ok": ok, "restored_wallpaper": orig}
+        return {"ok": False, "restored_wallpaper": None}
 
     def _launch_edge_fallback(
         self,
@@ -909,31 +1158,31 @@ class LumenWallEngine:
         edge = find_edge_executable()
         if not edge:
             raise RuntimeError("Microsoft Edge executable not found.")
-
         if video_path is not None:
-            scrim = float(preset.get("scrimOpacity", 0.0))
-            player_html = generate_player_html(video_path=video_path, scrim_opacity=scrim)
+            player_html = generate_player_html(
+                video_path=video_path, scrim_opacity=float(preset.get("scrimOpacity", 0.0))
+            )
             target = write_player_html(player_html).as_uri()
         else:
             target = url or DEFAULT_WALLPAPER_URL
-
-        profile_dir = Path(tempfile.gettempdir()) / "LumenWall" / "edge-profile"
+        profile_dir = default_storage_dir() / "edge-profile"
         profile_dir.mkdir(parents=True, exist_ok=True)
         _vx, _vy, vw, vh = get_virtual_screen_bounds()
-        args = [
-            edge,
-            f"--app={target}",
-            "--kiosk",
-            f"--user-data-dir={profile_dir}",
-            "--no-first-run",
-            "--disable-features=TranslateUI",
-            "--autoplay-policy=no-user-gesture-required",
-            "--window-position=0,0",
-            f"--window-size={vw},{vh}",
-        ]
-        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            [
+                edge,
+                f"--app={target}",
+                "--kiosk",
+                f"--user-data-dir={profile_dir}",
+                "--no-first-run",
+                "--autoplay-policy=no-user-gesture-required",
+                "--window-position=0,0",
+                f"--window-size={vw},{vh}",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         self._process = proc
-
         hwnd = None
         for _ in range(30):
             if proc.poll() is not None:
@@ -943,8 +1192,7 @@ class LumenWallEngine:
                 break
             time.sleep(0.15)
         if hwnd:
-            info = attach_window_to_desktop(hwnd)
-            self.mark_attached(info, hwnd=hwnd)
+            self.mark_attached(attach_window_to_desktop(hwnd), hwnd=hwnd)
 
     def pause(self, reason: str = "manual") -> dict[str, Any]:
         with self._lock:
@@ -1026,7 +1274,7 @@ class LumenWallEngine:
 
 
 # ---------------------------------------------------------------------------
-# Native GPU GLSL 330 Core Shaders (Matching Web Studio 1:1)
+# Native GPU GLSL 330 Core Shaders (Offscreen FBO -> WS_EX_LAYERED QWidget)
 # ---------------------------------------------------------------------------
 
 NATIVE_VERTEX_SHADER = """#version 330 core
@@ -1059,19 +1307,15 @@ float hash21(vec2 p) {
     p += dot(p, p + 45.32);
     return fract(p.x * p.y);
 }
-
 mat2 rot2(float a) {
-    float c = cos(a);
-    float s = sin(a);
+    float c = cos(a); float s = sin(a);
     return mat2(c, -s, s, c);
 }
-
 vec3 hueRotate(vec3 col, float angle) {
     const vec3 k = vec3(0.57735, 0.57735, 0.57735);
     float cosA = cos(angle);
     return col * cosA + cross(k, col) * sin(angle) + k * dot(k, col) * (1.0 - cosA);
 }
-
 float periodicWave(vec2 p, float theta) {
     vec2 q = vec2(cos(theta), sin(theta));
     float v = 0.0;
@@ -1080,7 +1324,6 @@ float periodicWave(vec2 p, float theta) {
     v += sin((p.x + p.y) * 1.8 + cos(2.0 * theta) * 1.1) * 0.20;
     return v;
 }
-
 vec3 shaderObsidianPrism(vec2 p, float theta) {
     vec2 orb = vec2(cos(theta), sin(theta));
     vec2 q = p * 1.25;
@@ -1088,19 +1331,14 @@ vec3 shaderObsidianPrism(vec2 p, float theta) {
     float w2 = periodicWave(q * 1.65 * rot2(-0.55) - orb * 0.22, theta);
     float facet = abs(sin((q.x * 1.8 + q.y * 1.1 + w1 * 0.65) * 1.9 + orb.x * 0.8));
     float ridge = pow(clamp(1.0 - facet, 0.0, 1.0), 3.4);
-    vec3 base = vec3(0.025, 0.035, 0.068);
-    vec3 cyan = vec3(0.22, 0.74, 0.97);
-    vec3 violet = vec3(0.55, 0.36, 0.96);
-    vec3 indigo = vec3(0.09, 0.14, 0.30);
-    vec3 col = mix(base, indigo, smoothstep(-0.8, 0.9, w1));
+    vec3 col = mix(vec3(0.025, 0.035, 0.068), vec3(0.09, 0.14, 0.30), smoothstep(-0.8, 0.9, w1));
     float prismBand = smoothstep(0.15, 0.85, 0.5 + 0.5 * w2);
-    col += mix(violet, cyan, prismBand) * (0.28 + 0.92 * ridge);
+    col += mix(vec3(0.55, 0.36, 0.96), vec3(0.22, 0.74, 0.97), prismBand) * (0.28 + 0.92 * ridge);
     float glow = exp(-2.8 * length(p - vec2(0.35 * cos(theta), 0.24 * sin(2.0 * theta))));
     float glow2 = exp(-2.4 * length(p + vec2(0.42 * sin(theta), 0.28 * cos(theta))));
-    col += cyan * glow * 0.42 + violet * glow2 * 0.46;
+    col += vec3(0.22, 0.74, 0.97) * glow * 0.42 + vec3(0.55, 0.36, 0.96) * glow2 * 0.46;
     return col;
 }
-
 vec3 shaderAuroraVeil(vec2 p, float theta) {
     vec2 o = vec2(cos(theta), sin(theta));
     vec3 col = vec3(0.024, 0.032, 0.062);
@@ -1109,17 +1347,13 @@ vec3 shaderAuroraVeil(vec2 p, float theta) {
         float freq = 1.6 + fi * 0.45;
         float waveY = sin(p.x * freq + o.x * (1.2 + fi * 0.2) + fi * 1.4) * 0.24
                     + cos(p.x * (freq * 0.65) - o.y * 1.3 + fi * 0.8) * 0.16;
-        float dist = abs(p.y - (waveY + (fi - 1.5) * 0.17));
-        float curtain = exp(-dist * (5.2 - fi * 0.4));
+        float curtain = exp(-abs(p.y - (waveY + (fi - 1.5) * 0.17)) * (5.2 - fi * 0.4));
         vec3 tint = (i % 2 == 0) ? vec3(0.13, 0.83, 0.93) : vec3(0.65, 0.54, 0.98);
         if (i == 3) tint = vec3(0.22, 0.74, 0.97);
         col += tint * curtain * (0.36 - fi * 0.04);
     }
-    float shimmer = 0.5 + 0.5 * sin(p.x * 6.0 + p.y * 3.0 + o.x * 2.0);
-    col += vec3(0.14, 0.42, 0.68) * shimmer * 0.08;
     return col;
 }
-
 vec3 shaderFrostedCaustics(vec2 p, float theta) {
     vec2 z = p * 2.4;
     float c = 0.0;
@@ -1130,68 +1364,45 @@ vec3 shaderFrostedCaustics(vec2 p, float theta) {
         c += 0.18 / (length(sin(z * 1.15)) + 0.22);
     }
     float energy = clamp(c * 0.36, 0.0, 1.3);
-    vec3 deep = vec3(0.02, 0.05, 0.10);
-    vec3 aqua = vec3(0.18, 0.83, 0.75);
-    vec3 sky = vec3(0.22, 0.74, 0.97);
-    vec3 col = mix(deep, mix(sky, aqua, smoothstep(0.3, 1.0, energy)), smoothstep(0.18, 1.15, energy));
+    vec3 col = mix(vec3(0.02, 0.05, 0.10), mix(vec3(0.22, 0.74, 0.97), vec3(0.18, 0.83, 0.75), smoothstep(0.3, 1.0, energy)), smoothstep(0.18, 1.15, energy));
     col += vec3(0.70, 0.92, 1.0) * pow(clamp(energy - 0.55, 0.0, 1.0), 2.6) * 0.72;
     return col;
 }
-
 vec3 shaderIridescentSilk(vec2 p, float theta) {
     vec2 o = vec2(cos(theta), sin(theta));
     vec2 q = p * 1.45;
     q += 0.22 * vec2(sin(q.y * 2.5 + o.x * 1.6), cos(q.x * 2.3 + o.y * 1.6));
-    q += 0.14 * vec2(cos(q.y * 3.8 - o.y * 1.9), sin(q.x * 3.2 - o.x * 1.9));
     float film = length(q) * 2.6 + periodicWave(q, theta) * 1.4;
     vec3 spectral = 0.5 + 0.5 * cos(TAU * (vec3(0.0, 0.33, 0.67) + film * 0.22 + o.x * 0.08));
     float satin = 0.45 + 0.55 * sin(q.x * 4.5 - q.y * 3.5 + o.y * 2.1);
-    vec3 base = vec3(0.04, 0.03, 0.075);
-    vec3 col = mix(base, spectral * vec3(0.86, 0.82, 1.0), 0.38 + 0.36 * satin);
-    col += pow(max(satin, 0.0), 4.0) * vec3(0.75, 0.52, 0.98) * 0.38;
-    return col;
+    return mix(vec3(0.04, 0.03, 0.075), spectral * vec3(0.86, 0.82, 1.0), 0.38 + 0.36 * satin);
 }
-
 vec3 shaderSolarAmber(vec2 p, float theta) {
     vec2 o = vec2(cos(theta), sin(theta));
     vec3 col = vec3(0.055, 0.03, 0.025);
-    float d1 = length(p - vec2(0.32 * o.x, 0.18 * o.y));
-    float d2 = length(p + vec2(0.42 * sin(theta), 0.26 * cos(theta)));
-    float lens = exp(-2.2 * d1 * d1);
-    float rim = exp(-2.6 * d2 * d2);
+    float lens = exp(-2.2 * dot(p - vec2(0.32 * o.x, 0.18 * o.y), p - vec2(0.32 * o.x, 0.18 * o.y)));
+    float rim = exp(-2.6 * dot(p + vec2(0.42 * sin(theta), 0.26 * cos(theta)), p + vec2(0.42 * sin(theta), 0.26 * cos(theta))));
     float w = periodicWave(p * 1.55 + o * 0.3, theta);
     float fold = pow(clamp(0.5 + 0.5 * sin(p.x * 3.2 + p.y * 2.1 + w * 2.1), 0.0, 1.0), 2.5);
-    vec3 amber = vec3(0.96, 0.62, 0.07);
-    vec3 rose = vec3(0.95, 0.25, 0.37);
-    vec3 copper = vec3(0.55, 0.18, 0.08);
-    col += copper * smoothstep(-0.7, 0.9, w) * 0.55;
-    col += mix(rose, amber, smoothstep(0.1, 0.9, fold)) * (lens * 0.72 + fold * 0.28);
-    col += rose * rim * 0.34;
+    col += vec3(0.55, 0.18, 0.08) * smoothstep(-0.7, 0.9, w) * 0.55;
+    col += mix(vec3(0.95, 0.25, 0.37), vec3(0.96, 0.62, 0.07), smoothstep(0.1, 0.9, fold)) * (lens * 0.72 + fold * 0.28);
+    col += vec3(0.95, 0.25, 0.37) * rim * 0.34;
     return col;
 }
-
 vec3 shaderDeepOceanBokeh(vec2 p, float theta) {
     vec3 col = vec3(0.018, 0.028, 0.064);
     for (int i = 0; i < 9; i++) {
         float fi = float(i);
         float ang = fi * 0.6981317;
         float mult = mod(fi, 2.0) == 0.0 ? 1.0 : 2.0;
-        vec2 center = vec2(
-            cos(theta * mult + ang) * (0.34 + 0.28 * sin(fi * 2.3)),
-            sin(theta + ang * 1.3) * (0.28 + 0.22 * cos(fi * 1.7))
-        );
-        float radius = 0.14 + 0.09 * sin(fi * 1.9);
-        float d = length(p - center);
-        float disc = smoothstep(radius + 0.16, radius * 0.25, d);
-        float ring = exp(-pow((d - radius * 0.72) * 8.0, 2.0));
-        vec3 tint = mod(fi, 3.0) < 1.0
-            ? vec3(0.055, 0.65, 0.91)
-            : (mod(fi, 3.0) < 2.0 ? vec3(0.39, 0.40, 0.95) : vec3(0.18, 0.83, 0.75));
-        col += tint * (disc * 0.20 + ring * 0.16);
+        vec2 c = vec2(cos(theta * mult + ang) * (0.34 + 0.28 * sin(fi * 2.3)), sin(theta + ang * 1.3) * (0.28 + 0.22 * cos(fi * 1.7)));
+        float rad = 0.14 + 0.09 * sin(fi * 1.9);
+        float d = length(p - c);
+        vec3 tint = mod(fi, 3.0) < 1.0 ? vec3(0.055, 0.65, 0.91) : (mod(fi, 3.0) < 2.0 ? vec3(0.39, 0.40, 0.95) : vec3(0.18, 0.83, 0.75));
+        col += tint * (smoothstep(rad + 0.16, rad * 0.25, d) * 0.20 + exp(-pow((d - rad * 0.72) * 8.0, 2.0)) * 0.16);
     }
     return col;
 }
-
 vec3 evalShader(vec2 p, float theta, int idx) {
     if (idx == 1) return shaderAuroraVeil(p, theta);
     if (idx == 2) return shaderFrostedCaustics(p, theta);
@@ -1200,60 +1411,48 @@ vec3 evalShader(vec2 p, float theta, int idx) {
     if (idx == 5) return shaderDeepOceanBokeh(p, theta);
     return shaderObsidianPrism(p, theta);
 }
-
 void main() {
-    vec2 uv = vUv;
     float aspect = uResolution.x / max(uResolution.y, 1.0);
-    vec2 p = (uv - 0.5) * vec2(aspect, 1.0) * 2.0;
-    p -= uMouse * uParallax * 0.22;
-
+    vec2 p = (vUv - 0.5) * vec2(aspect, 1.0) * 2.0 - uMouse * uParallax * 0.22;
     float theta = uPhase * TAU;
     vec2 dir = length(p) > 0.001 ? normalize(p) : vec2(1.0, 0.0);
     float disp = uDispersion * 0.048;
-
-    float r = evalShader(p + dir * disp, theta, uShaderIndex).r;
-    float g = evalShader(p, theta, uShaderIndex).g;
-    float b = evalShader(p - dir * disp, theta, uShaderIndex).b;
-    vec3 col = vec3(r, g, b);
-
+    vec3 col = vec3(
+        evalShader(p + dir * disp, theta, uShaderIndex).r,
+        evalShader(p, theta, uShaderIndex).g,
+        evalShader(p - dir * disp, theta, uShaderIndex).b
+    );
     if (uFrost > 0.05) {
-        float blurOff = uFrost * 0.075;
-        vec3 blurred = col * 0.36;
-        blurred += evalShader(p + vec2(blurOff, blurOff), theta, uShaderIndex) * 0.16;
-        blurred += evalShader(p + vec2(-blurOff, blurOff), theta, uShaderIndex) * 0.16;
-        blurred += evalShader(p + vec2(blurOff, -blurOff), theta, uShaderIndex) * 0.16;
-        blurred += evalShader(p + vec2(-blurOff, -blurOff), theta, uShaderIndex) * 0.16;
-        col = mix(col, blurred, uFrost * 0.82);
+        float b = uFrost * 0.075;
+        vec3 bl = col * 0.36
+            + evalShader(p + vec2(b, b), theta, uShaderIndex) * 0.16
+            + evalShader(p + vec2(-b, b), theta, uShaderIndex) * 0.16
+            + evalShader(p + vec2(b, -b), theta, uShaderIndex) * 0.16
+            + evalShader(p + vec2(-b, -b), theta, uShaderIndex) * 0.16;
+        col = mix(col, bl, uFrost * 0.82);
     }
-
-    if (abs(uHueShift) > 0.001) {
-        col = max(vec3(0.0), hueRotate(col, uHueShift));
-    }
-
-    float vignette = 1.0 - smoothstep(0.68, 1.95, length(p * 0.72));
-    col *= mix(0.76, 1.06, vignette);
-
-    float specDiagonal = exp(-pow((p.x * 0.55 + p.y * 0.85 - 0.15 * sin(theta)) * 2.2, 2.0));
-    col += vec3(0.78, 0.90, 1.0) * specDiagonal * (0.04 + (1.0 - uFrost) * 0.03);
-
-    float grain = (hash21(gl_FragCoord.xy + vec2(cos(theta), sin(theta)) * 17.0) - 0.5) * 0.014;
-    col += grain;
-
+    if (abs(uHueShift) > 0.001) col = max(vec3(0.0), hueRotate(col, uHueShift));
+    float vig = 1.0 - smoothstep(0.68, 1.95, length(p * 0.72));
+    col *= mix(0.76, 1.06, vig);
+    col += (hash21(gl_FragCoord.xy + vec2(cos(theta), sin(theta)) * 17.0) - 0.5) * 0.014;
     col = col / (1.0 + col * 0.35);
-    vec3 scrimColor = vec3(0.027, 0.035, 0.059);
-    col = mix(col, scrimColor, clamp(uScrim, 0.0, 0.85));
-
+    col = mix(col, vec3(0.027, 0.035, 0.059), clamp(uScrim, 0.0, 0.85));
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 """
 
 
-def run_native_qt_loop(engine: LumenWallEngine) -> int:
-    """Launch the frameless native GPU QOpenGLWidget fused behind Windows desktop icons."""
+def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Callable[[], None]]:
+    """
+    Create the pure WS_EX_LAYERED QWidget (DWM-safe under Win11 25H2 WS_EX_NOREDIRECTIONBITMAP
+    Progman) backed by offscreen GPU GLSL 330 core FBO blitting + OpenCV video loop decoder.
+    """
     from PyQt6.QtCore import Qt, QTimer, QPointF
     from PyQt6.QtGui import (
         QColor,
         QImage,
+        QOffscreenSurface,
+        QOpenGLContext,
         QPainter,
         QRadialGradient,
         QSurfaceFormat,
@@ -1261,77 +1460,57 @@ def run_native_qt_loop(engine: LumenWallEngine) -> int:
     )
     from PyQt6.QtOpenGL import (
         QOpenGLBuffer,
+        QOpenGLFramebufferObject,
         QOpenGLShader,
         QOpenGLShaderProgram,
         QOpenGLVertexArrayObject,
     )
-    from PyQt6.QtOpenGLWidgets import QOpenGLWidget
-    from PyQt6.QtWidgets import QApplication, QWidget
+    from PyQt6.QtWidgets import QWidget
 
     enable_per_monitor_dpi()
     _vx, _vy, vw, vh = get_virtual_screen_bounds()
-
-    fmt = QSurfaceFormat()
-    fmt.setVersion(3, 3)
-    fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
-    fmt.setSwapInterval(1)
-    QSurfaceFormat.setDefaultFormat(fmt)
-
-    app = QApplication(sys.argv[:1])
-    app.setQuitOnLastWindowClosed(False)
 
     try:
         import cv2  # type: ignore
     except Exception:
         cv2 = None
 
-    class NativeWallpaperWidget(QOpenGLWidget):
-        def __init__(self) -> None:
-            super().__init__()
-            self.setWindowFlags(
-                Qt.WindowType.FramelessWindowHint
-                | Qt.WindowType.Tool
-                | Qt.WindowType.WindowDoesNotAcceptFocus
-            )
-            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-            self.setGeometry(0, 0, vw, vh)
+    class OffscreenShaderRenderer:
+        """Renders GLSL 330 core glassmorphism shaders offscreen to QImage (100% WS_EX_LAYERED compatible)."""
 
-            self._program: Optional[QOpenGLShaderProgram] = None
-            self._vao: Optional[QOpenGLVertexArrayObject] = None
-            self._vbo: Optional[QOpenGLBuffer] = None
-            self._gl_ready = False
-            self._phase = 0.0
-            self._last_tick = time.monotonic()
-            self._smooth_mx = 0.0
-            self._smooth_my = 0.0
-            self._last_gen = -1
-            self._current_video_path: Optional[str] = None
-            self._cap: Any = None
-            self._video_fps = 30.0
-            self._video_accum = 0.0
-            self._last_video_image: Optional[QImage] = None
-
-            self._timer = QTimer(self)
-            self._timer.timeout.connect(self._on_tick)
-            self._timer.start(16)  # ~60fps
-
-        def initializeGL(self) -> None:
+        def __init__(self, fbo_w: int = 800, fbo_h: int = 450) -> None:
+            self.w = fbo_w
+            self.h = fbo_h
+            self.ready = False
+            self.surface: Any = None
+            self.ctx: Any = None
+            self.fbo: Any = None
+            self.prog: Any = None
+            self.vao: Any = None
+            self.vbo: Any = None
             try:
-                import struct
-
-                prog = QOpenGLShaderProgram(self)
-                if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, NATIVE_VERTEX_SHADER):
+                fmt = QSurfaceFormat()
+                fmt.setVersion(3, 3)
+                fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+                surf = QOffscreenSurface()
+                surf.setFormat(fmt)
+                surf.create()
+                ctx = QOpenGLContext()
+                ctx.setFormat(fmt)
+                if not ctx.create() or not ctx.makeCurrent(surf):
                     return
-                if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, NATIVE_FRAGMENT_SHADER):
+                fbo = QOpenGLFramebufferObject(self.w, self.h)
+                prog = QOpenGLShaderProgram()
+                if (
+                    not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, NATIVE_VERTEX_SHADER)
+                    or not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, NATIVE_FRAGMENT_SHADER)
+                    or not prog.link()
+                ):
+                    ctx.doneCurrent()
                     return
-                if not prog.link():
-                    return
-
-                vao = QOpenGLVertexArrayObject(self)
+                vao = QOpenGLVertexArrayObject()
                 vao.create()
                 vao.bind()
-
                 vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
                 vbo.create()
                 vbo.bind()
@@ -1339,244 +1518,70 @@ def run_native_qt_loop(engine: LumenWallEngine) -> int:
                 vbo.allocate(quad, len(quad))
                 prog.bind()
                 prog.enableAttributeArray(0)
-                prog.setAttributeBuffer(0, 0x1406, 0, 2, 0)  # GL_FLOAT = 0x1406
+                prog.setAttributeBuffer(0, 0x1406, 0, 2, 0)
                 prog.release()
                 vbo.release()
                 vao.release()
+                ctx.doneCurrent()
 
-                self._program = prog
-                self._vao = vao
-                self._vbo = vbo
-                self._gl_ready = True
+                self.surface, self.ctx, self.fbo = surf, ctx, fbo
+                self.prog, self.vao, self.vbo = prog, vao, vbo
+                self.ready = True
             except Exception:
-                self._gl_ready = False
+                self.ready = False
 
-        def _release_video(self) -> None:
-            old_path = self._current_video_path
-            if self._cap is not None:
-                try:
-                    self._cap.release()
-                except Exception:
-                    pass
-                self._cap = None
-            self._current_video_path = None
-            self._last_video_image = None
-            # Retire superseded uploaded video files once the decoder releases them
-            if old_path:
-                try:
-                    p = Path(old_path).resolve(strict=False)
-                    storage = default_video_storage_dir().resolve(strict=False)
-                    if p.parent == storage and p.name.startswith("active_") and p.is_file():
-                        p.unlink(missing_ok=True)
-                except Exception:
-                    pass
-
-        def _ensure_video(self, video_path: Optional[str]) -> None:
-            if video_path == self._current_video_path:
-                return
-            self._release_video()
-            if not video_path or cv2 is None:
-                return
+        def render_frame(self, preset: dict[str, Any], phase: float, mx: float, my: float) -> Optional[QImage]:
+            if not self.ready:
+                return None
             try:
-                cap = cv2.VideoCapture(video_path)
-                if cap.isOpened():
-                    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-                    self._video_fps = max(10.0, min(60.0, fps))
-                    self._cap = cap
-                    self._current_video_path = video_path
-                    self._read_next_video_frame()
-                else:
-                    cap.release()
-            except Exception:
-                self._cap = None
-
-        def _read_next_video_frame(self) -> None:
-            if self._cap is None or cv2 is None:
-                return
-            ok, frame = self._cap.read()
-            if not ok:
-                self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                ok, frame = self._cap.read()
-            if not ok or frame is None:
-                return
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            h, w, ch = rgb.shape
-            img = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
-            self._last_video_image = img
-
-        def _on_tick(self) -> None:
-            now = time.monotonic()
-            dt = max(0.0, min(0.1, now - self._last_tick))
-            self._last_tick = now
-
-            snap = engine.snapshot_for_renderer()
-            if snap["stopped"]:
-                self._timer.stop()
-                self._release_video()
-                self.close()
-                repaint_desktop_shell()
-                app.quit()
-                return
-
-            if snap["generation"] != self._last_gen:
-                self._last_gen = snap["generation"]
-                self._ensure_video(snap["active_video"])
-                self.update()
-
-            if snap["paused"]:
-                return  # drop GPU usage to ~0% while paused
-
-            preset = snap["preset"]
-            period = max(4.0, float(preset.get("loopPeriod", 8)))
-            speed = float(preset.get("refractionSpeed", 1.0))
-            self._phase = (self._phase + (dt * speed) / period) % 1.0
-
-            mx, my = _get_normalized_cursor()
-            self._smooth_mx += (mx - self._smooth_mx) * 0.08
-            self._smooth_my += (my - self._smooth_my) * 0.08
-
-            if self._cap is not None:
-                self._video_accum += dt
-                frame_interval = 1.0 / max(10.0, self._video_fps)
-                if self._video_accum >= frame_interval:
-                    self._video_accum %= frame_interval
-                    self._read_next_video_frame()
-
-            self.update()
-
-        def paintGL(self) -> None:
-            snap = engine.snapshot_for_renderer()
-            preset = snap["preset"]
-
-            # Local video mode renders decoded aspect-cover frame + legibility scrim
-            if self._last_video_image is not None and snap["active_video"]:
-                painter = QPainter(self)
-                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-                scaled = self._last_video_image.scaled(
-                    self.size(),
-                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                ox = (self.width() - scaled.width()) // 2
-                oy = (self.height() - scaled.height()) // 2
-                painter.drawImage(ox, oy, scaled)
-                scrim = float(preset.get("scrimOpacity", 0.0))
-                if scrim > 0:
-                    painter.fillRect(self.rect(), QColor(7, 9, 15, int(scrim * 255)))
-                painter.end()
-                return
-
-            # Native GPU GLSL 330 core shader path (uses opengl32.glDrawArrays to avoid PyQt6 functions() crash)
-            if self._gl_ready and self._program is not None and self._vao is not None:
-                dpr = self.devicePixelRatioF()
-                w = max(1.0, self.width() * dpr)
-                h = max(1.0, self.height() * dpr)
-                shader_id = str(preset.get("shaderId", "obsidian-prism"))
-                shader_idx = SHADER_ORDER.index(shader_id) if shader_id in SHADER_ORDER else 0
-
+                if not self.ctx.makeCurrent(self.surface):
+                    return None
                 gl32 = ctypes.windll.opengl32
+                gl32.glViewport.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
                 gl32.glDrawArrays.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_int]
 
-                self._program.bind()
-                self._program.setUniformValue("uResolution", QVector2D(float(w), float(h)))
-                self._program.setUniformValue("uPhase", float(self._phase))
-                self._program.setUniformValue("uFrost", float(preset.get("frostBlur", 0.28)))
-                self._program.setUniformValue("uDispersion", float(preset.get("chromaticDispersion", 0.45)))
-                self._program.setUniformValue("uHueShift", math.radians(float(preset.get("hueShift", 0.0))))
-                self._program.setUniformValue("uMouse", QVector2D(float(self._smooth_mx), float(self._smooth_my)))
-                self._program.setUniformValue("uParallax", float(preset.get("mouseParallax", 0.55)))
-                self._program.setUniformValue("uScrim", float(preset.get("scrimOpacity", 0.22)))
-                self._program.setUniformValue("uShaderIndex", int(shader_idx))
+                self.fbo.bind()
+                gl32.glViewport(0, 0, self.w, self.h)
+                shader_id = str(preset.get("shaderId", "obsidian-prism"))
+                idx = SHADER_ORDER.index(shader_id) if shader_id in SHADER_ORDER else 0
+                self.prog.bind()
+                self.prog.setUniformValue("uResolution", QVector2D(float(self.w), float(self.h)))
+                self.prog.setUniformValue("uPhase", float(phase))
+                self.prog.setUniformValue("uFrost", float(preset.get("frostBlur", 0.28)))
+                self.prog.setUniformValue("uDispersion", float(preset.get("chromaticDispersion", 0.45)))
+                self.prog.setUniformValue("uHueShift", math.radians(float(preset.get("hueShift", 0.0))))
+                self.prog.setUniformValue("uMouse", QVector2D(float(mx), float(my)))
+                self.prog.setUniformValue("uParallax", float(preset.get("mouseParallax", 0.55)))
+                self.prog.setUniformValue("uScrim", float(preset.get("scrimOpacity", 0.22)))
+                self.prog.setUniformValue("uShaderIndex", int(idx))
+                self.vao.bind()
+                gl32.glDrawArrays(0x0005, 0, 4)
+                self.vao.release()
+                self.prog.release()
+                img = self.fbo.toImage()
+                self.fbo.release()
+                self.ctx.doneCurrent()
+                return img
+            except Exception:
+                return None
 
-                self._vao.bind()
-                gl32.glDrawArrays(0x0005, 0, 4)  # GL_TRIANGLE_STRIP = 0x0005
-                self._vao.release()
-                self._program.release()
-                return
+        def dispose(self) -> None:
+            self.ready = False
+            try:
+                if self.ctx and self.surface and self.ctx.makeCurrent(self.surface):
+                    if self.fbo:
+                        self.fbo.release()
+                    self.ctx.doneCurrent()
+            except Exception:
+                pass
+            self.fbo = None
+            self.prog = None
+            self.vao = None
+            self.vbo = None
+            self.ctx = None
+            self.surface = None
 
-            # Smooth QPainter 2D fallback (zero black screen even on legacy drivers)
-            painter = QPainter(self)
-            painter.fillRect(self.rect(), QColor("#07090F"))
-            theta = self._phase * math.tau
-            palettes = {
-                "obsidian-prism": ("#38BDF8", "#8B5CF6"),
-                "aurora-veil": ("#22D3EE", "#A78BFA"),
-                "frosted-caustics": ("#38BDF8", "#2DD4BF"),
-                "iridescent-silk": ("#C084FC", "#F472B6"),
-                "solar-amber": ("#F59E0B", "#F43F5E"),
-                "deep-ocean-bokeh": ("#0EA5E9", "#6366F1"),
-            }
-            c1, c2 = palettes.get(str(preset.get("shaderId")), ("#38BDF8", "#8B5CF6"))
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
-            for idx, hex_col in enumerate((c1, c2)):
-                cx = self.width() * (0.35 + 0.30 * idx + 0.14 * math.cos(theta + idx * math.pi))
-                cy = self.height() * (0.45 + 0.14 * math.sin(theta + idx * 1.5))
-                rad = max(self.width(), self.height()) * 0.55
-                grad = QRadialGradient(QPointF(cx, cy), rad)
-                col = QColor(hex_col)
-                col.setAlpha(115)
-                grad.setColorAt(0.0, col)
-                col.setAlpha(0)
-                grad.setColorAt(1.0, col)
-                painter.fillRect(self.rect(), grad)
-            painter.end()
-
-        def closeEvent(self, event: Any) -> None:
-            self._release_video()
-            super().closeEvent(event)
-
-    def _paint_raster_surface(
-        painter: Any,
-        rect: Any,
-        width: int,
-        height: int,
-        phase: float,
-        preset: dict[str, Any],
-        video_image: Any,
-        has_video: bool,
-    ) -> None:
-        if video_image is not None and has_video:
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            scaled = video_image.scaled(
-                rect.size(),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            ox = (width - scaled.width()) // 2
-            oy = (height - scaled.height()) // 2
-            painter.drawImage(ox, oy, scaled)
-            scrim = float(preset.get("scrimOpacity", 0.0))
-            if scrim > 0:
-                painter.fillRect(rect, QColor(7, 9, 15, int(scrim * 255)))
-            return
-
-        painter.fillRect(rect, QColor("#07090F"))
-        theta = phase * math.tau
-        palettes = {
-            "obsidian-prism": ("#38BDF8", "#8B5CF6"),
-            "aurora-veil": ("#22D3EE", "#A78BFA"),
-            "frosted-caustics": ("#38BDF8", "#2DD4BF"),
-            "iridescent-silk": ("#C084FC", "#F472B6"),
-            "solar-amber": ("#F59E0B", "#F43F5E"),
-            "deep-ocean-bokeh": ("#0EA5E9", "#6366F1"),
-        }
-        c1, c2 = palettes.get(str(preset.get("shaderId")), ("#38BDF8", "#8B5CF6"))
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
-        for idx, hex_col in enumerate((c1, c2)):
-            cx = width * (0.35 + 0.30 * idx + 0.14 * math.cos(theta + idx * math.pi))
-            cy = height * (0.45 + 0.14 * math.sin(theta + idx * 1.5))
-            rad = max(width, height) * 0.55
-            grad = QRadialGradient(QPointF(cx, cy), rad)
-            col = QColor(hex_col)
-            col.setAlpha(115)
-            grad.setColorAt(0.0, col)
-            col.setAlpha(0)
-            grad.setColorAt(1.0, col)
-            painter.fillRect(rect, grad)
-
-    class NativeRasterWallpaperWidget(QWidget):
-        """Pure non-OpenGL raster fallback when QOpenGLWidget cannot initialize a GL context."""
-
+    class NativeLayeredWallpaperWidget(QWidget):
         def __init__(self) -> None:
             super().__init__()
             self.setWindowFlags(
@@ -1586,18 +1591,29 @@ def run_native_qt_loop(engine: LumenWallEngine) -> int:
             )
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
             self.setGeometry(0, 0, vw, vh)
+
+            # Render offscreen at 16:9 balanced resolution for crisp 30fps with low laptop GPU usage
+            fbo_w = min(960, max(640, vw // 2))
+            fbo_h = max(360, int(round(fbo_w * vh / max(vw, 1))))
+            self._gpu = OffscreenShaderRenderer(fbo_w, fbo_h)
+            self._current_image: Optional[QImage] = None
             self._phase = 0.0
             self._last_tick = time.monotonic()
+            self._watchdog_accum = 0.0
+            self._smooth_mx = 0.0
+            self._smooth_my = 0.0
             self._last_gen = -1
             self._current_video_path: Optional[str] = None
             self._cap: Any = None
             self._video_fps = 30.0
             self._video_accum = 0.0
-            self._last_video_image: Optional[QImage] = None
+            self._hwnd: Optional[int] = None
+
             self._timer = QTimer(self)
             self._timer.timeout.connect(self._on_tick)
-            self._timer.start(33)
+            self._timer.start(33)  # smooth 30fps glassmorphism with low battery impact
 
         def _release_video(self) -> None:
             old_path = self._current_video_path
@@ -1608,7 +1624,6 @@ def run_native_qt_loop(engine: LumenWallEngine) -> int:
                     pass
                 self._cap = None
             self._current_video_path = None
-            self._last_video_image = None
             if old_path:
                 try:
                     p = Path(old_path).resolve(strict=False)
@@ -1647,74 +1662,143 @@ def run_native_qt_loop(engine: LumenWallEngine) -> int:
                 return
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             h, w, ch = rgb.shape
-            self._last_video_image = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
+            self._current_image = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
 
         def _on_tick(self) -> None:
             now = time.monotonic()
-            dt = max(0.0, min(0.1, now - self._last_tick))
+            dt = max(0.0, min(0.15, now - self._last_tick))
             self._last_tick = now
+
             snap = engine.snapshot_for_renderer()
             if snap["stopped"]:
-                self._timer.stop()
-                self._release_video()
-                self.close()
-                repaint_desktop_shell()
-                app.quit()
+                self.shutdown_surface()
                 return
+
             if snap["generation"] != self._last_gen:
                 self._last_gen = snap["generation"]
                 self._ensure_video(snap["active_video"])
-                self.update()
-            if snap["paused"]:
+
+            # 3-second Z-order watchdog keeps canvas behind SHELLDLL_DefView & in front of WorkerW
+            self._watchdog_accum += dt
+            if self._watchdog_accum >= 3.0 and self._hwnd and snap["host_info"]:
+                self._watchdog_accum = 0.0
+                enforce_desktop_zorder(self._hwnd, snap["host_info"])
+
+            if snap["paused"] and self._current_image is not None:
                 return
+
             preset = snap["preset"]
             period = max(4.0, float(preset.get("loopPeriod", 8)))
             speed = float(preset.get("refractionSpeed", 1.0))
             self._phase = (self._phase + (dt * speed) / period) % 1.0
+
+            mx, my = _get_normalized_cursor()
+            self._smooth_mx += (mx - self._smooth_mx) * 0.10
+            self._smooth_my += (my - self._smooth_my) * 0.10
+
             if self._cap is not None:
                 self._video_accum += dt
                 interval = 1.0 / max(10.0, self._video_fps)
-                if self._video_accum >= interval:
+                if self._video_accum >= interval or self._current_image is None:
                     self._video_accum %= interval
                     self._read_next_video_frame()
+            elif self._gpu.ready:
+                rendered = self._gpu.render_frame(preset, self._phase, self._smooth_mx, self._smooth_my)
+                if rendered is not None:
+                    self._current_image = rendered
+
             self.update()
 
         def paintEvent(self, _event: Any) -> None:
             snap = engine.snapshot_for_renderer()
             painter = QPainter(self)
-            _paint_raster_surface(
-                painter,
-                self.rect(),
-                self.width(),
-                self.height(),
-                self._phase,
-                snap["preset"],
-                self._last_video_image,
-                bool(snap["active_video"]),
-            )
+            if self._current_image is not None:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                if snap["active_video"]:
+                    scaled = self._current_image.scaled(
+                        self.size(),
+                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    ox = (self.width() - scaled.width()) // 2
+                    oy = (self.height() - scaled.height()) // 2
+                    painter.drawImage(ox, oy, scaled)
+                    scrim = float(snap["preset"].get("scrimOpacity", 0.0))
+                    if scrim > 0:
+                        painter.fillRect(self.rect(), QColor(7, 9, 15, int(scrim * 255)))
+                else:
+                    painter.drawImage(self.rect(), self._current_image)
+                painter.end()
+                return
+
+            # Smooth QPainter fallback if neither video nor GL offscreen is ready
+            painter.fillRect(self.rect(), QColor("#07090F"))
+            theta = self._phase * math.tau
+            palettes = {
+                "obsidian-prism": ("#38BDF8", "#8B5CF6"),
+                "aurora-veil": ("#22D3EE", "#A78BFA"),
+                "frosted-caustics": ("#38BDF8", "#2DD4BF"),
+                "iridescent-silk": ("#C084FC", "#F472B6"),
+                "solar-amber": ("#F59E0B", "#F43F5E"),
+                "deep-ocean-bokeh": ("#0EA5E9", "#6366F1"),
+            }
+            c1, c2 = palettes.get(str(snap["preset"].get("shaderId")), ("#38BDF8", "#8B5CF6"))
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+            for idx, hex_col in enumerate((c1, c2)):
+                cx = self.width() * (0.35 + 0.30 * idx + 0.14 * math.cos(theta + idx * math.pi))
+                cy = self.height() * (0.45 + 0.14 * math.sin(theta + idx * 1.5))
+                rad = max(self.width(), self.height()) * 0.55
+                grad = QRadialGradient(QPointF(cx, cy), rad)
+                col = QColor(hex_col)
+                col.setAlpha(120)
+                grad.setColorAt(0.0, col)
+                col.setAlpha(0)
+                grad.setColorAt(1.0, col)
+                painter.fillRect(self.rect(), grad)
             painter.end()
 
-        def closeEvent(self, event: Any) -> None:
+        def shutdown_surface(self) -> None:
+            self._timer.stop()
             self._release_video()
+            self._gpu.dispose()
+            self.close()
+            repaint_desktop_shell()
+
+        def closeEvent(self, event: Any) -> None:
+            self._timer.stop()
+            self._release_video()
+            self._gpu.dispose()
             super().closeEvent(event)
 
-    widget: Any = NativeWallpaperWidget()
+    widget = NativeLayeredWallpaperWidget()
     widget.show()
-    # If QOpenGLWidget failed to acquire a valid GL context, swap to pure raster QWidget fallback
-    if widget.context() is None or not widget.isValid():
-        widget._timer.stop()
-        widget.close()
-        widget = NativeRasterWallpaperWidget()
-        widget.show()
     hwnd = int(widget.winId())
+    widget._hwnd = hwnd
     if engine.enable_desktop_attach and sys.platform == "win32":
         info = attach_window_to_desktop(hwnd)
         engine.mark_attached(info, hwnd=hwnd)
     else:
         engine.mark_attached(None, hwnd=hwnd)
+    # Paint first frame synchronously right away
+    widget._on_tick()
+    return widget, widget.shutdown_surface
+
+
+def run_native_qt_loop(engine: LumenWallEngine) -> int:
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication(sys.argv[:1])
+    app.setQuitOnLastWindowClosed(False)
+    _widget, shutdown = create_layered_wallpaper_widget(engine)
+
+    from PyQt6.QtCore import QTimer
+
+    watch = QTimer()
+    watch.timeout.connect(lambda: app.quit() if engine.stopped else None)
+    watch.start(250)
 
     exit_code = app.exec()
-    repaint_desktop_shell()
+    shutdown()
     return int(exit_code)
 
 
@@ -1766,6 +1850,7 @@ def make_bridge_handler(
                         "backend": status["backend"],
                         "attached": status["attached"],
                         "attach_mode": status["attach_mode"],
+                        "os_wallpaper_synced": status["os_wallpaper_synced"],
                         "paused": status["paused"],
                         "pause_reason": status["pause_reason"],
                         "battery_mode": status["battery_mode"],
@@ -1784,6 +1869,9 @@ def make_bridge_handler(
                 return
             if self.path == "/api/resume":
                 self._send_json(200, engine.resume())
+                return
+            if self.path == "/api/restore-wallpaper":
+                self._send_json(200, engine.restore_wallpaper())
                 return
             if self.path == "/api/stop":
                 status = engine.stop()
@@ -1888,18 +1976,24 @@ def send_stop_signal(port: int = DEFAULT_BRIDGE_PORT) -> bool:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="LumenWall Native Windows GPU Wallpaper Engine v2.0")
+    parser = argparse.ArgumentParser(description="LumenWall Dual-Layer Windows Wallpaper Engine v3.0")
     parser.add_argument("--video", type=str, default=None, help="Path to local loopable video file")
     parser.add_argument("--url", type=str, default=None, help="Live LumenWall Studio wallpaper URL")
     parser.add_argument("--bridge", action="store_true", help="Run local HTTP companion bridge")
     parser.add_argument("--port", type=int, default=DEFAULT_BRIDGE_PORT, help="Bridge port (default 47890)")
-    parser.add_argument("--backend", choices=["auto", "native-opengl", "edge"], default="auto")
+    parser.add_argument("--backend", choices=["auto", "native-layered-gpu", "edge"], default="auto")
     parser.add_argument("--install-startup", action="store_true", help="Register HKCU Run startup entry")
     parser.add_argument("--uninstall-startup", action="store_true", help="Remove HKCU Run startup entry")
+    parser.add_argument("--restore-wallpaper", action="store_true", help="Restore backed-up original OS wallpaper")
     parser.add_argument("--stop", action="store_true", help="Stop a running LumenWall bridge instance")
     parser.add_argument("--no-battery-pause", action="store_true", help="Disable auto-pause on battery")
     parser.add_argument("--no-fullscreen-pause", action="store_true", help="Disable auto-pause on fullscreen apps")
     args = parser.parse_args(argv)
+
+    if args.restore_wallpaper:
+        ok, orig = restore_original_wallpaper()
+        print(f"Restored original wallpaper: {orig}" if ok else "No backup wallpaper found.")
+        return 0 if ok else 1
 
     if args.stop:
         ok = send_stop_signal(args.port)
@@ -1926,13 +2020,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.video or args.url:
         engine.apply(url=args.url, video_path=args.video)
 
-    if engine.backend == "native-opengl" and sys.platform == "win32":
+    if engine.backend.startswith("native") and sys.platform == "win32":
         srv: Optional[ThreadingHTTPServer] = None
         if args.bridge:
             engine.start_monitor()
             srv = create_bridge_server(engine, host=DEFAULT_BRIDGE_HOST, port=args.port)
             threading.Thread(target=srv.serve_forever, daemon=True).start()
-            print(f"LumenWall v{VERSION} native GPU engine + bridge listening on http://{DEFAULT_BRIDGE_HOST}:{args.port}")
         try:
             return run_native_qt_loop(engine)
         finally:
@@ -1944,7 +2037,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.bridge:
         engine.start_monitor()
         srv = create_bridge_server(engine, host=DEFAULT_BRIDGE_HOST, port=args.port)
-        print(f"LumenWall v{VERSION} bridge ({engine.backend}) listening on http://{DEFAULT_BRIDGE_HOST}:{args.port}")
         try:
             srv.serve_forever()
         except KeyboardInterrupt:

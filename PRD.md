@@ -54,3 +54,11 @@
 - [x] Update `desktop/Install-LumenWall.ps1` to stop legacy Edge v1 popups, use sibling `pythonw.exe`, verify `PyQt6` + `cv2` with `$LASTEXITCODE`, and register clean startup
 - [x] Update `DesktopConnectModal.tsx`, `companionBridge.ts`, and `types/studio.ts` for v2.0 status badge (`Win11 Progman` / `Win10 WorkerW` / `Progman Root` / `Desktop Host`)
 - [x] Pass `pytest`, `npm test`, `tsc --noEmit`, `vite build`, remediate all CodeRabbit findings, push, redeploy, and verify live Win11 25H2 desktop attachment
+
+
+## Stage 8: LumenWall v3.0 — True Dual-Layer OS Wallpaper Replacement + Standalone Desktop App + 35 Papers
+- [x] Fix Win11 24H2/25H2 `WS_EX_NOREDIRECTIONBITMAP` DWM compositing invisibility using `WS_EX_LAYERED` + `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)` + offscreen GLSL 330 core FBO renderer (`QOffscreenSurface` + `QOpenGLFramebufferObject`) + 3s Z-order watchdog pushing `WorkerW` behind canvas
+- [x] Implement real Layer 1 Windows OS wallpaper replacement (`SystemParametersInfoW(SPI_SETDESKWALLPAPER, ...)`, one-time backup in `original_wallpaper.json`, crisp HD PNG keyframe rendering, 1-click Restore Original)
+- [x] Build standalone Dark Glassmorphism PyQt6 Desktop App (`desktop/lumenwall_app.py`) with System Tray, local video picker, shader cards, sliders, Restore Original, and synced HTTP bridge
+- [x] Update `desktop/Install-LumenWall.ps1` to install both engine + app, create Desktop & Start Menu shortcuts, verify `PyQt6` + `opencv-python-headless` + `Pillow` with `$LASTEXITCODE`, and support clean `-Uninstall`
+- [x] Expand literature review (`RESEARCH_REVIEW.md` & `src/data/researchPapers.ts`) to 35 verified peer-reviewed papers and 5 gap-to-module mappings

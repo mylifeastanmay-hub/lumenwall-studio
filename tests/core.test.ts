@@ -174,10 +174,10 @@ describe('validation, presets, and research integrity', () => {
     expect(split.creatorAnnual).toBe(9600);
   });
 
-  it('ships 6 shader presets, 6 marketplace packs, 11 papers, and 3 gap mappings', () => {
+  it('ships 6 shader presets, 6 marketplace packs, 35 papers, and 5 gap mappings', () => {
     expect(SHADER_PRESETS).toHaveLength(6);
     expect(MARKETPLACE_PACKS.length).toBeGreaterThanOrEqual(6);
-    expect(RESEARCH_PAPERS).toHaveLength(11);
-    expect(RESEARCH_GAPS).toHaveLength(3);
+    expect(RESEARCH_PAPERS).toHaveLength(35);
+    expect(RESEARCH_GAPS).toHaveLength(5);
   });
 });

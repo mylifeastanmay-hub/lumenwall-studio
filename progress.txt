@@ -40,3 +40,12 @@
   7. Missing cv2 raises an actionable ValueError on native video apply requests.
   8. Install-LumenWall.ps1 resolves pythonw.exe beside $Python.Source, checks/installs PyQt6 + opencv-python-headless, and checks $LASTEXITCODE.
   9. DesktopConnectModal.tsx explicitly labels progman_behind_defview, workerw_sibling, progman_root, and unknown modes.
+
+[2026-12-26] Stage 8 — LumenWall v3.0 Dual-Layer OS Wallpaper Replacement + Standalone App + 35 Papers:
+- Diagnosed root cause of user's desktop still showing static screenshot: Progman on Win11 25H2 Build 26200 has WS_EX_NOREDIRECTIONBITMAP (0x200000), so non-layered WS_CHILD OpenGL swapchain was not visibly composited by DWM, and v2.0 never called SystemParametersInfoW(SPI_SETDESKWALLPAPER).
+- Upgraded desktop/lumenwall_engine.py to v3.0.0:
+  * Layer 1: backup_original_wallpaper() + render_keyframe_png() + set_os_static_wallpaper() via SPI_SETDESKWALLPAPER + restore_original_wallpaper().
+  * Layer 2: WS_EX_LAYERED QWidget + SetLayeredWindowAttributes(255, LWA_ALPHA) + offscreen GLSL 330 core FBO renderer (QOffscreenSurface + QOpenGLFramebufferObject) + cv2 video decoder + WorkerW push-back + 3s Z-order watchdog.
+- Created desktop/lumenwall_app.py (standalone Dark Glassmorphism PyQt6 Desktop App with System Tray, local video browser, sliders, OS wallpaper apply & restore).
+- Updated desktop/Install-LumenWall.ps1 with Desktop & Start Menu shortcuts, PyQt6 + cv2 + Pillow checks with $LASTEXITCODE, and full -Uninstall restore.
+- Expanded RESEARCH_REVIEW.md and src/data/researchPapers.ts to 35 verified papers and 5 engineering gaps.
