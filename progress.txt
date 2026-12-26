@@ -49,3 +49,16 @@
 - Created desktop/lumenwall_app.py (standalone Dark Glassmorphism PyQt6 Desktop App with System Tray, local video browser, sliders, OS wallpaper apply & restore).
 - Updated desktop/Install-LumenWall.ps1 with Desktop & Start Menu shortcuts, PyQt6 + cv2 + Pillow checks with $LASTEXITCODE, and full -Uninstall restore.
 - Expanded RESEARCH_REVIEW.md and src/data/researchPapers.ts to 35 verified papers and 5 engineering gaps.
+
+[2026-12-26] Stage 9 — Win11 25H2 Native GDI Canvas Fix + 5-Pass Real On-Device Verification:
+- Updated Install-LumenWall.ps1 to launch detached via WMI (Invoke-CimMethod Win32_Process Create) so engine survives outside shell Job Object.
+- Diagnosed why Qt QWidget paintEvent showed static OS PNG (BG_MEAN_DIFF=0.0): PrintWindow(flag=2) returned (0,0,0,255) under Win11 25H2 Progman WS_EX_NOREDIRECTIONBITMAP even though flag=0 had live pixels.
+- Ran 7-mode Win32 DWM probe: confirmed WS_CHILD of Progman behind SHELLDLL_DefView + WS_EX_LAYERED + LWA_ALPHA(255) + direct GDI BitBlt/StretchDIBits composites visibly behind desktop icons (green probe bg (40,220,0), yellow folder icon on top (251,214,110)).
+- Refactored create_layered_wallpaper_widget to create native Win32 child LumenWallLiveCanvasV3 + _win32_blit_bgra_to_hwnd (StretchDIBits top-down BGRA with aspect-fill crop_cover for local videos).
+- Pass 1 PASSED: PID 41180 pythonw.exe survived detached across shell calls; EDGE_LUMENWALL_COUNT=0; /api/health 200 OK (v3.0.0, native-layered-gpu, progman_behind_defview, os_wallpaper_synced=true); Z-order SHELLDLL_DefView -> LumenWallLiveCanvasV3 -> WorkerW.
+- Pass 2 PASSED: pass2_t0.png vs pass2_t1.png (1600x900) BG_MEAN_DIFF=19.7251, MAX_DIFF=121.0, BG_PCT_CHANGED(>1)=99.68%; visual check via read_file confirms animated Obsidian Prism behind icons, zero titlebar/border.
+- Pass 3 PASSED: solar-amber os_wp_center=(161,83,46), live mean=(84.7,38.7,30.5) R>B=True, BG_MEAN_DIFF=12.1285; visually verified pass3_solar_amber.png; aurora-veil os_wp_center=(75,143,171) B>R=True.
+- Pass 4 PASSED: 3s 1280x720 30fps MP4 played fullscreen behind desktop icons (VIDEO_BG_MEAN_DIFF=58.3235, MAX_DIFF=182.0, PCT_CHANGED=99.81%); visually verified pass4_vid_t0.png and pass4_vid_t1.png.
+- Pass 5 PASSED: /api/pause (manual), /api/resume, /api/restore-wallpaper (restored Screenshot 2026-11-04 224139.png in HKCU registry), /api/apply obsidian-prism re-synced os_wallpaper.png; temp verify_test.mp4 deleted.
+- Tests & build PASSED: pytest 24/24 (1.22s), vitest 13/13 (1.52s), tsc --noEmit 0 err, vite build clean (index-DUfyuaEe.js 375.35 kB).
+- CodeRabbit review completed (1 major finding): restored QWidget.paintEvent fallback drawing _current_bgra when _use_native_canvas is False.

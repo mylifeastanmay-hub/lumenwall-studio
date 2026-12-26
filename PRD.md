@@ -62,3 +62,12 @@
 - [x] Build standalone Dark Glassmorphism PyQt6 Desktop App (`desktop/lumenwall_app.py`) with System Tray, local video picker, shader cards, sliders, Restore Original, and synced HTTP bridge
 - [x] Update `desktop/Install-LumenWall.ps1` to install both engine + app, create Desktop & Start Menu shortcuts, verify `PyQt6` + `opencv-python-headless` + `Pillow` with `$LASTEXITCODE`, and support clean `-Uninstall`
 - [x] Expand literature review (`RESEARCH_REVIEW.md` & `src/data/researchPapers.ts`) to 35 verified peer-reviewed papers and 5 gap-to-module mappings
+
+## Stage 9: Win11 25H2 Native GDI Canvas Fix & 5-Pass Real On-Device Verification
+- [x] Update `desktop/Install-LumenWall.ps1` to launch detached via WMI (`Invoke-CimMethod Win32_Process Create`) with `Start-Process` fallback
+- [x] Empirically probe Win11 25H2 Build 26200 DWM compositing (`WS_EX_NOREDIRECTIONBITMAP` `Progman`) and switch Layer 2 to native Win32 `LumenWallLiveCanvasV3` (`WS_CHILD` + `WS_EX_LAYERED` + `LWA_ALPHA` + GDI `StretchDIBits`), restoring `paintEvent` fallback per CodeRabbit review
+- [x] Pass 1: Detached persistence across shell calls, `http://127.0.0.1:47890/api/health`, OS wallpaper registry, `original_wallpaper.json`, `Progman` Z-order (`SHELLDLL_DefView` -> `LumenWallLiveCanvasV3` -> `WorkerW`), shortcuts
+- [x] Pass 2: Real desktop screenshots (`1600×900`) & live motion diff (`BG_MEAN_DIFF=19.7251`, `99.68%` pixels changed) behind desktop icons
+- [x] Pass 3: Live shader hot-swap (`obsidian-prism` → `solar-amber` `R>B` live & OS PNG → `aurora-veil` `B>R`)
+- [x] Pass 4: Real local `.mp4` video loop playback behind desktop icons (`VIDEO_BG_MEAN_DIFF=58.3235`, `99.81%` pixels changed)
+- [x] Pass 5: Pause / Resume / Restore Original OS Wallpaper / Re-Apply `obsidian-prism` round-trip + CodeRabbit review remediated

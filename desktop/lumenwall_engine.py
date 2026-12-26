@@ -1442,10 +1442,185 @@ void main() {
 """
 
 
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", ctypes.c_long),
+        ("biHeight", ctypes.c_long),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", ctypes.c_long),
+        ("biYPelsPerMeter", ctypes.c_long),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+class _WNDCLASSW(ctypes.Structure):
+    _fields_ = [
+        ("style", wintypes.UINT),
+        ("lpfnWndProc", ctypes.c_void_p),
+        ("cbClsExtra", ctypes.c_int),
+        ("cbWndExtra", ctypes.c_int),
+        ("hInstance", wintypes.HINSTANCE),
+        ("hIcon", wintypes.HANDLE),
+        ("hCursor", wintypes.HANDLE),
+        ("hbrBackground", wintypes.HBRUSH),
+        ("lpszMenuName", wintypes.LPCWSTR),
+        ("lpszClassName", wintypes.LPCWSTR),
+    ]
+
+
+def _win32_create_layered_canvas(parent_hwnd: int, width: int, height: int) -> int:
+    """
+    Create a native Win32 WS_CHILD window directly inside Progman with
+    WS_EX_LAYERED + SetLayeredWindowAttributes(255, LWA_ALPHA).
+    Empirically verified on Windows 11 25H2 (Build 26200) where Progman uses
+    WS_EX_NOREDIRECTIONBITMAP: DWM composites GDI BitBlt/StretchDIBits frames
+    painted directly into this child's DC strictly behind SHELLDLL_DefView icons.
+    """
+    u32 = _configure_u32_prototypes()
+    k32 = ctypes.windll.kernel32
+    k32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    k32.GetModuleHandleW.restype = wintypes.HMODULE
+    u32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u32.DefWindowProcW.restype = ctypes.c_ssize_t
+    u32.RegisterClassW.argtypes = [ctypes.POINTER(_WNDCLASSW)]
+    u32.RegisterClassW.restype = wintypes.ATOM
+    u32.CreateWindowExW.argtypes = [
+        wintypes.DWORD,
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.HWND,
+        wintypes.HMENU,
+        wintypes.HINSTANCE,
+        wintypes.LPVOID,
+    ]
+    u32.CreateWindowExW.restype = wintypes.HWND
+
+    class_name = "LumenWallLiveCanvasV3"
+    hinst = k32.GetModuleHandleW(None)
+    wc = _WNDCLASSW()
+    wc.lpfnWndProc = ctypes.cast(u32.DefWindowProcW, ctypes.c_void_p).value
+    wc.hInstance = hinst
+    wc.hbrBackground = None
+    wc.lpszClassName = class_name
+    # Safe to ignore ERROR_CLASS_ALREADY_EXISTS on re-attach
+    u32.RegisterClassW(ctypes.byref(wc))
+
+    ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+    style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
+    hwnd = u32.CreateWindowExW(
+        ex_style,
+        class_name,
+        "LumenWallLiveCanvas",
+        style,
+        0,
+        0,
+        int(width),
+        int(height),
+        wintypes.HWND(parent_hwnd),
+        None,
+        hinst,
+        None,
+    )
+    if not hwnd:
+        return 0
+    u32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
+    return int(hwnd)
+
+
+def _win32_blit_bgra_to_hwnd(
+    hwnd: int,
+    buf_bytes: bytes,
+    src_w: int,
+    src_h: int,
+    dst_w: int,
+    dst_h: int,
+    crop_cover: bool = False,
+) -> bool:
+    """Blit top-down 32-bit BGRA buffer directly to hwnd's GDI DC (DWM-visible on Win11 25H2)."""
+    if not hwnd or src_w <= 0 or src_h <= 0 or dst_w <= 0 or dst_h <= 0:
+        return False
+    u32 = ctypes.windll.user32
+    gdi = ctypes.windll.gdi32
+    u32.GetDC.argtypes = [wintypes.HWND]
+    u32.GetDC.restype = wintypes.HDC
+    u32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    u32.ReleaseDC.restype = ctypes.c_int
+    gdi.SetStretchBltMode.argtypes = [wintypes.HDC, ctypes.c_int]
+    gdi.SetStretchBltMode.restype = ctypes.c_int
+    gdi.StretchDIBits.argtypes = [
+        wintypes.HDC,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.POINTER(_BITMAPINFOHEADER),
+        wintypes.UINT,
+        wintypes.DWORD,
+    ]
+    gdi.StretchDIBits.restype = ctypes.c_int
+
+    hdc = u32.GetDC(wintypes.HWND(hwnd))
+    if not hdc:
+        return False
+    try:
+        sx, sy, sw, sh = 0, 0, src_w, src_h
+        if crop_cover:
+            src_aspect = src_w / max(src_h, 1)
+            dst_aspect = dst_w / max(dst_h, 1)
+            if src_aspect > dst_aspect:
+                sw = max(1, int(round(src_h * dst_aspect)))
+                sx = (src_w - sw) // 2
+            elif src_aspect < dst_aspect:
+                sh = max(1, int(round(src_w / max(dst_aspect, 1e-4))))
+                sy = (src_h - sh) // 2
+        bmi = _BITMAPINFOHEADER()
+        bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.biWidth = src_w
+        bmi.biHeight = -src_h  # top-down DIB matching QImage / OpenCV row order
+        bmi.biPlanes = 1
+        bmi.biBitCount = 32
+        bmi.biCompression = 0  # BI_RGB
+        gdi.SetStretchBltMode(hdc, 3)  # COLORONCOLOR
+        gdi.StretchDIBits(
+            hdc,
+            0,
+            0,
+            dst_w,
+            dst_h,
+            sx,
+            sy,
+            sw,
+            sh,
+            buf_bytes,
+            ctypes.byref(bmi),
+            0,  # DIB_RGB_COLORS
+            0x00CC0020,  # SRCCOPY
+        )
+        return True
+    finally:
+        u32.ReleaseDC(wintypes.HWND(hwnd), hdc)
+
+
 def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Callable[[], None]]:
     """
-    Create the pure WS_EX_LAYERED QWidget (DWM-safe under Win11 25H2 WS_EX_NOREDIRECTIONBITMAP
-    Progman) backed by offscreen GPU GLSL 330 core FBO blitting + OpenCV video loop decoder.
+    Create the pure WS_EX_LAYERED native Win32 canvas (DWM-safe under Win11 25H2
+    WS_EX_NOREDIRECTIONBITMAP Progman via LWA_ALPHA + GDI StretchDIBits) driven by
+    an offscreen GPU GLSL 330 core FBO renderer + OpenCV local HD video loop decoder.
     """
     from PyQt6.QtCore import Qt, QTimer, QPointF
     from PyQt6.QtGui import (
@@ -1474,6 +1649,11 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
         import cv2  # type: ignore
     except Exception:
         cv2 = None
+
+    try:
+        import numpy as np  # type: ignore
+    except Exception:
+        np = None
 
     class OffscreenShaderRenderer:
         """Renders GLSL 330 core glassmorphism shaders offscreen to QImage (100% WS_EX_LAYERED compatible)."""
@@ -1584,14 +1764,9 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
     class NativeLayeredWallpaperWidget(QWidget):
         def __init__(self) -> None:
             super().__init__()
-            self.setWindowFlags(
-                Qt.WindowType.FramelessWindowHint
-                | Qt.WindowType.Tool
-                | Qt.WindowType.WindowDoesNotAcceptFocus
-            )
-            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-            self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+            # Hidden controller QWidget — actual desktop surface is a pure Win32
+            # WS_EX_LAYERED + LWA_ALPHA + GDI StretchDIBits child of Progman.
+            self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
             self.setGeometry(0, 0, vw, vh)
 
             # Render offscreen at 16:9 balanced resolution for crisp 30fps with low laptop GPU usage
@@ -1599,6 +1774,7 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
             fbo_h = max(360, int(round(fbo_w * vh / max(vw, 1))))
             self._gpu = OffscreenShaderRenderer(fbo_w, fbo_h)
             self._current_image: Optional[QImage] = None
+            self._current_bgra: Optional[tuple[bytes, int, int, bool]] = None
             self._phase = 0.0
             self._last_tick = time.monotonic()
             self._watchdog_accum = 0.0
@@ -1610,6 +1786,8 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
             self._video_fps = 30.0
             self._video_accum = 0.0
             self._hwnd: Optional[int] = None
+            self._host_info: Optional[dict[str, Any]] = None
+            self._use_native_canvas = False
 
             self._timer = QTimer(self)
             self._timer.timeout.connect(self._on_tick)
@@ -1645,13 +1823,13 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
                     self._video_fps = max(10.0, min(60.0, float(cap.get(cv2.CAP_PROP_FPS) or 30.0)))
                     self._cap = cap
                     self._current_video_path = video_path
-                    self._read_next_video_frame()
+                    self._read_next_video_frame(scrim_opacity=float(engine.active_preset.get("scrimOpacity", 0.0)))
                 else:
                     cap.release()
             except Exception:
                 self._cap = None
 
-        def _read_next_video_frame(self) -> None:
+        def _read_next_video_frame(self, scrim_opacity: float = 0.0) -> None:
             if self._cap is None or cv2 is None:
                 return
             ok, frame = self._cap.read()
@@ -1660,9 +1838,64 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
                 ok, frame = self._cap.read()
             if not ok or frame is None:
                 return
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            h, w, ch = rgb.shape
-            self._current_image = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
+            scrim = _clamp_float(scrim_opacity, 0.0, 0.85, 0.0)
+            if scrim > 0.005:
+                if np is not None:
+                    scrim_bgr = np.array([15, 9, 7], dtype=np.float32)
+                    frame = (frame.astype(np.float32) * (1.0 - scrim) + scrim_bgr * scrim).astype(np.uint8)
+                else:
+                    overlay = frame.copy()
+                    overlay[:, :] = (15, 9, 7)
+                    frame = cv2.addWeighted(overlay, scrim, frame, 1.0 - scrim, 0)
+            bgra = cv2.cvtColor(frame, cv2.COLOR_BGR2BGRA)
+            h, w, _ch = bgra.shape
+            raw = bgra.tobytes()
+            self._current_bgra = (raw, w, h, True)
+            self._current_image = None
+
+        def _render_fallback_bgra(self, preset: dict[str, Any]) -> tuple[bytes, int, int, bool]:
+            fb_w, fb_h = 640, 360
+            img = QImage(fb_w, fb_h, QImage.Format.Format_ARGB32)
+            img.fill(QColor("#07090F"))
+            painter = QPainter(img)
+            theta = self._phase * math.tau
+            palettes = {
+                "obsidian-prism": ("#38BDF8", "#8B5CF6"),
+                "aurora-veil": ("#22D3EE", "#A78BFA"),
+                "frosted-caustics": ("#38BDF8", "#2DD4BF"),
+                "iridescent-silk": ("#C084FC", "#F472B6"),
+                "solar-amber": ("#F59E0B", "#F43F5E"),
+                "deep-ocean-bokeh": ("#0EA5E9", "#6366F1"),
+            }
+            c1, c2 = palettes.get(str(preset.get("shaderId")), ("#38BDF8", "#8B5CF6"))
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+            for idx, hex_col in enumerate((c1, c2)):
+                cx = fb_w * (0.35 + 0.30 * idx + 0.14 * math.cos(theta + idx * math.pi))
+                cy = fb_h * (0.45 + 0.14 * math.sin(theta + idx * 1.5))
+                rad = max(fb_w, fb_h) * 0.55
+                grad = QRadialGradient(QPointF(cx, cy), rad)
+                col = QColor(hex_col)
+                col.setAlpha(140)
+                grad.setColorAt(0.0, col)
+                col.setAlpha(0)
+                grad.setColorAt(1.0, col)
+                painter.fillRect(img.rect(), grad)
+            painter.end()
+            ptr = img.constBits()
+            ptr.setsize(img.sizeInBytes())
+            return (bytes(ptr), img.width(), img.height(), False)
+
+        def _qimage_to_bgra(self, img: QImage) -> tuple[bytes, int, int, bool]:
+            conv = img if img.format() == QImage.Format.Format_ARGB32 else img.convertToFormat(QImage.Format.Format_ARGB32)
+            ptr = conv.constBits()
+            ptr.setsize(conv.sizeInBytes())
+            return (bytes(ptr), conv.width(), conv.height(), False)
+
+        def _blit_current_frame(self) -> None:
+            if not self._hwnd or not self._current_bgra:
+                return
+            buf, sw, sh, crop_cover = self._current_bgra
+            _win32_blit_bgra_to_hwnd(self._hwnd, buf, sw, sh, vw, vh, crop_cover=crop_cover)
 
         def _on_tick(self) -> None:
             now = time.monotonic()
@@ -1674,6 +1907,7 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
                 self.shutdown_surface()
                 return
 
+            preset = snap["preset"]
             if snap["generation"] != self._last_gen:
                 self._last_gen = snap["generation"]
                 self._ensure_video(snap["active_video"])
@@ -1684,10 +1918,9 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
                 self._watchdog_accum = 0.0
                 enforce_desktop_zorder(self._hwnd, snap["host_info"])
 
-            if snap["paused"] and self._current_image is not None:
+            if snap["paused"] and self._current_bgra is not None:
                 return
 
-            preset = snap["preset"]
             period = max(4.0, float(preset.get("loopPeriod", 8)))
             speed = float(preset.get("refractionSpeed", 1.0))
             self._phase = (self._phase + (dt * speed) / period) % 1.0
@@ -1699,68 +1932,54 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
             if self._cap is not None:
                 self._video_accum += dt
                 interval = 1.0 / max(10.0, self._video_fps)
-                if self._video_accum >= interval or self._current_image is None:
+                if self._video_accum >= interval or self._current_bgra is None:
                     self._video_accum %= interval
-                    self._read_next_video_frame()
+                    self._read_next_video_frame(scrim_opacity=float(preset.get("scrimOpacity", 0.0)))
             elif self._gpu.ready:
                 rendered = self._gpu.render_frame(preset, self._phase, self._smooth_mx, self._smooth_my)
                 if rendered is not None:
-                    self._current_image = rendered
+                    self._current_bgra = self._qimage_to_bgra(rendered)
+            else:
+                self._current_bgra = self._render_fallback_bgra(preset)
 
-            self.update()
+            if self._use_native_canvas:
+                self._blit_current_frame()
+            else:
+                self.update()
 
         def paintEvent(self, _event: Any) -> None:
-            snap = engine.snapshot_for_renderer()
-            painter = QPainter(self)
-            if self._current_image is not None:
-                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-                if snap["active_video"]:
-                    scaled = self._current_image.scaled(
-                        self.size(),
-                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                    ox = (self.width() - scaled.width()) // 2
-                    oy = (self.height() - scaled.height()) // 2
-                    painter.drawImage(ox, oy, scaled)
-                    scrim = float(snap["preset"].get("scrimOpacity", 0.0))
-                    if scrim > 0:
-                        painter.fillRect(self.rect(), QColor(7, 9, 15, int(scrim * 255)))
-                else:
-                    painter.drawImage(self.rect(), self._current_image)
-                painter.end()
+            if self._use_native_canvas or not self._current_bgra:
                 return
-
-            # Smooth QPainter fallback if neither video nor GL offscreen is ready
-            painter.fillRect(self.rect(), QColor("#07090F"))
-            theta = self._phase * math.tau
-            palettes = {
-                "obsidian-prism": ("#38BDF8", "#8B5CF6"),
-                "aurora-veil": ("#22D3EE", "#A78BFA"),
-                "frosted-caustics": ("#38BDF8", "#2DD4BF"),
-                "iridescent-silk": ("#C084FC", "#F472B6"),
-                "solar-amber": ("#F59E0B", "#F43F5E"),
-                "deep-ocean-bokeh": ("#0EA5E9", "#6366F1"),
-            }
-            c1, c2 = palettes.get(str(snap["preset"].get("shaderId")), ("#38BDF8", "#8B5CF6"))
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
-            for idx, hex_col in enumerate((c1, c2)):
-                cx = self.width() * (0.35 + 0.30 * idx + 0.14 * math.cos(theta + idx * math.pi))
-                cy = self.height() * (0.45 + 0.14 * math.sin(theta + idx * 1.5))
-                rad = max(self.width(), self.height()) * 0.55
-                grad = QRadialGradient(QPointF(cx, cy), rad)
-                col = QColor(hex_col)
-                col.setAlpha(120)
-                grad.setColorAt(0.0, col)
-                col.setAlpha(0)
-                grad.setColorAt(1.0, col)
-                painter.fillRect(self.rect(), grad)
+            buf, sw, sh, crop_cover = self._current_bgra
+            img = QImage(buf, sw, sh, sw * 4, QImage.Format.Format_ARGB32)
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            if crop_cover:
+                scaled = img.scaled(
+                    self.size(),
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                ox = (self.width() - scaled.width()) // 2
+                oy = (self.height() - scaled.height()) // 2
+                painter.drawImage(ox, oy, scaled)
+            else:
+                painter.drawImage(self.rect(), img)
             painter.end()
 
         def shutdown_surface(self) -> None:
             self._timer.stop()
             self._release_video()
             self._gpu.dispose()
+            if self._use_native_canvas and self._hwnd and sys.platform == "win32":
+                try:
+                    u32 = ctypes.windll.user32
+                    u32.DestroyWindow.argtypes = [wintypes.HWND]
+                    u32.DestroyWindow(wintypes.HWND(self._hwnd))
+                except Exception:
+                    pass
+                self._hwnd = None
+                self._use_native_canvas = False
             self.close()
             repaint_desktop_shell()
 
@@ -1771,13 +1990,32 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
             super().closeEvent(event)
 
     widget = NativeLayeredWallpaperWidget()
-    widget.show()
-    hwnd = int(widget.winId())
-    widget._hwnd = hwnd
     if engine.enable_desktop_attach and sys.platform == "win32":
-        info = attach_window_to_desktop(hwnd)
-        engine.mark_attached(info, hwnd=hwnd)
+        host = _locate_desktop_host()
+        canvas_hwnd = _win32_create_layered_canvas(int(host["parent_hwnd"]), vw, vh) if host else 0
+        if host and canvas_hwnd:
+            enforce_desktop_zorder(canvas_hwnd, host)
+            info = {
+                "mode": host["mode"],
+                "parent_hwnd": int(host["parent_hwnd"]),
+                "insert_after": int(host["insert_after"]),
+                "workerw_hwnd": int(host.get("workerw_hwnd", 0)),
+                "width": vw,
+                "height": vh,
+            }
+            widget._hwnd = canvas_hwnd
+            widget._host_info = info
+            widget._use_native_canvas = True
+            engine.mark_attached(info, hwnd=canvas_hwnd)
+        else:
+            widget.show()
+            hwnd = int(widget.winId())
+            widget._hwnd = hwnd
+            engine.mark_attached(attach_window_to_desktop(hwnd), hwnd=hwnd)
     else:
+        widget.show()
+        hwnd = int(widget.winId())
+        widget._hwnd = hwnd
         engine.mark_attached(None, hwnd=hwnd)
     # Paint first frame synchronously right away
     widget._on_tick()

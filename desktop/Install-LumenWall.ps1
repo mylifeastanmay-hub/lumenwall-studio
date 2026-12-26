@@ -119,9 +119,26 @@ $SafeUrl = $WallpaperUrl -replace '"', '\"'
 $StartupCmd = '"' + $Runner + '" "' + $EngineDest + '" --bridge --port ' + $Port + ' --url "' + $SafeUrl + '"'
 Set-ItemProperty -Path $RunKey -Name $RunName -Value $StartupCmd
 
-Start-Process -FilePath $Runner `
-  -ArgumentList @($EngineDest, '--bridge', '--port', "$Port", '--url', $WallpaperUrl) `
-  -WindowStyle Hidden
+$Launched = $false
+try {
+  $wmiResult = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine      = $StartupCmd
+    CurrentDirectory = $InstallDir
+  } -ErrorAction Stop
+  if ($wmiResult -and $wmiResult.ReturnValue -eq 0 -and $wmiResult.ProcessId) {
+    $Launched = $true
+    Write-Host "Detached engine launched via WMI (PID $($wmiResult.ProcessId))" -ForegroundColor Gray
+  }
+} catch {
+  Write-Warning "WMI detached launch unavailable ($($_.Exception.Message)); falling back to Start-Process."
+}
+
+if (-not $Launched) {
+  Start-Process -FilePath $Runner `
+    -ArgumentList @($EngineDest, '--bridge', '--port', "$Port", '--url', $WallpaperUrl) `
+    -WorkingDirectory $InstallDir `
+    -WindowStyle Hidden
+}
 
 Write-Host "LumenWall v3.0 installed to $InstallDir" -ForegroundColor Cyan
 Write-Host "OS wallpaper replaced + WS_EX_LAYERED live motion active | Bridge: http://127.0.0.1:$Port" -ForegroundColor Green
