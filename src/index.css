@@ -61,8 +61,8 @@
   font-weight: 900;
   text-transform: lowercase;
   line-height: 0.88;
-  letter-spacing: -0.02em;
-  font-size: clamp(5.5rem, 29vw, 480px);
+  letter-spacing: -0.03em;
+  font-size: clamp(3.3rem, 19.5vw, 310px);
 }
 
 .type-heading {

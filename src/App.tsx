@@ -584,10 +584,10 @@ export function App() {
 
       {/* CHAPTER 3: Shuffled Capability Deck (Butter Stage) */}
       <section className="relative w-full overflow-x-clip bg-[#fff2b7] py-20 sm:py-28">
-        <CloudCluster className="cloud-drift-l pointer-events-none absolute -left-14 top-10 w-52 sm:w-64" />
+        <CloudCluster className="cloud-drift-l pointer-events-none absolute -left-20 top-10 hidden w-48 sm:block lg:w-64" />
         <CloudCluster
           flip
-          className="cloud-drift-r pointer-events-none absolute -right-14 bottom-10 w-52 sm:w-64"
+          className="cloud-drift-r pointer-events-none absolute -right-20 bottom-10 hidden w-48 sm:block lg:w-64"
         />
 
         <div className="relative z-10 mx-auto max-w-[1440px] px-4 sm:px-[47.6px]">
@@ -640,12 +640,12 @@ export function App() {
           </div>
         </div>
 
-        {/* Giant Blue Word Sculpture bleeding across the width into the panorama */}
-        <div className="relative z-10 mt-6 flex items-baseline justify-center whitespace-nowrap">
-          <span className="type-word-sculpture -mb-[0.14em] inline-block -rotate-3 text-[#2668fd]">
+        {/* Giant Blue Word Sculpture bleeding gently into the panorama without clipping */}
+        <div className="relative z-10 mt-8 flex items-baseline justify-center px-4 whitespace-nowrap sm:px-8">
+          <span className="type-word-sculpture -mb-[0.1em] inline-block -rotate-2 text-[#2668fd]">
             live
           </span>
-          <span className="type-word-sculpture -mb-[0.2em] ml-[0.06em] inline-block rotate-3 text-[#2668fd]">
+          <span className="type-word-sculpture -mb-[0.14em] ml-[0.1em] inline-block rotate-2 text-[#2668fd]">
             play
           </span>
         </div>
@@ -658,8 +658,8 @@ export function App() {
         <div className="mx-auto max-w-[1440px] px-4 sm:px-[47.6px]">
           <div className="mb-16 grid grid-cols-1 items-end gap-10 lg:grid-cols-12 lg:gap-[19px]">
             <div className="relative lg:col-span-7">
-              <PosterStickerSun className="pointer-events-none absolute -top-8 right-6 z-10 w-20 -rotate-12 sm:right-20 sm:w-28" />
-              <PosterStickerPrism className="pointer-events-none absolute -bottom-6 left-2 z-10 w-20 rotate-12 sm:left-40 sm:w-28" />
+              <PosterStickerSun className="pointer-events-none absolute right-2 top-0 z-10 hidden w-20 -rotate-12 sm:block md:right-6 md:w-28" />
+              <PosterStickerPrism className="pointer-events-none absolute bottom-4 right-2 z-10 hidden w-20 rotate-12 sm:block md:right-8 md:w-28" />
               <h2 className="type-display text-[#fd4401]">
                 Every
                 <br />
@@ -750,10 +750,10 @@ export function App() {
 
       {/* CHAPTER 7: Green Closing World + Monumental White Footer Panel */}
       <footer className="relative w-full overflow-x-clip bg-[#00b351] pt-20 pb-[47.6px] sm:pt-28">
-        <CloudCluster className="cloud-drift-l pointer-events-none absolute -left-16 top-16 w-56 sm:w-72" />
+        <CloudCluster className="cloud-drift-l pointer-events-none absolute -left-24 top-10 hidden w-48 md:block lg:-left-16 lg:top-16 lg:w-72" />
         <CloudCluster
           flip
-          className="cloud-drift-r pointer-events-none absolute -right-16 top-28 w-56 sm:w-72"
+          className="cloud-drift-r pointer-events-none absolute -right-24 top-24 hidden w-48 md:block lg:-right-16 lg:top-28 lg:w-72"
         />
 
         <div className="relative z-10 mx-auto max-w-[1440px] px-4 text-center sm:px-[47.6px]">

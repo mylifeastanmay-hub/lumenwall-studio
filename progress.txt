@@ -117,3 +117,11 @@
 - Loaded Barlow Condensed 900, Nunito Sans 500/700, and Nunito 900 in index.html & src/index.css.
 - Created src/components/PlayWorldArt.tsx with custom 100% original LumenWall opaque flat-vector SVG scenery and characters.
 - Rebuilt Navbar (floating white pill nav + orange-red action + circle icon), StudioCanvas, ControlPanel, LoopOptimizerPanel (straight full-video + photo), MarketplaceSection (free flat cards), DesktopConnectModal (flat white Windows/Mac + Keep/Delete), and 7-chapter App.tsx (hero carousel, inset Studio panel, shuffled feature deck, manifesto + giant blue word sculpture + panorama, towering poster headline + stickers + free gallery, 3-step white reassurance panel, green closing world + monumental white footer).
+
+[2026-12-26] Stage 14b — Visual QA Defect Fixes & CodeRabbit Clean:
+- Mobile 390x844 Navbar: tightened logo/pill heights (46px mobile / 55.2px desktop), shorter mobile label (Manage / Get App), shrink-0 so hamburger toggle stays fully visible inside viewport.
+- Floating white nav separation: added subtle ring-1 ring-black/[0.08] and soft shadow on white pills/capsule/buttons over white panels.
+- Word sculpture (live play): scaled clamp(3.3rem, 19.5vw, 310px) with reduced tilt so zero horizontal clipping on desktop or mobile while preserving bottom overlap.
+- Poster stickers (Every Scene Is Free): moved into open right whitespace and hidden below sm so letters never collide.
+- Cloud SVGs (Chapter 3 & green closing section): hidden on mobile (< md / < sm) and tucked outward so white headlines stay 100% legible.
+- Verified: tsc --noEmit 0 err, vitest 13/13 (1.16s), vite build clean (248.47 kB JS), CodeRabbit review completed with 0 findings.
