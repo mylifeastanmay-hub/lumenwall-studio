@@ -97,3 +97,9 @@
 - [x] Add `_open_video_capture()` (FFMPEG-first + fallback), `_is_cv2_ready()` exposed as `cv2_ready` in `/api/status`, fail-loud decode validation in `_apply_locked()`, `INTER_LINEAR` fast downscale + `cap.grab()` real-time 1.0× speed frame-skipping, and superseded `kept_*`/`active_*` video pruning in `engine.keep()`
 - [x] Verify rebuilt `LumenWall.exe` loads `cv2.pyd` + `opencv_videoio_ffmpeg4130_64.dll`, decodes the user's real 4K MP4 (`kept_f57ea4915e1e.mp4`), prunes duplicate videos to 1 file, and renders the actual video frame to Desktop & Lock Screen
 - [x] Republish fixed `LumenWall.exe` and `LumenWall.dmg` to GitHub Release `v4.0.0`
+
+## Stage 14: "World of Play" Complete Website Redesign
+- [x] Swap fonts & tokens to `Barlow Condensed` (900 uppercase display/manifesto), `Nunito Sans` (500/700 UI/body), `Nunito` (900 word sculpture), `#fff2b7` butter yellow, `#f3efe0` cream, `#00b351` green, `#a7eb98` mint, `#2668fd` blue, `#fd4401` orange-red, `#fdcb40` sun yellow, `#ffcccd` social pink
+- [x] Build opaque flat-vector `src/components/PlayWorldArt.tsx` (clouds, hero play world arch/laptop/characters, capability emblems, white-rimmed poster stickers, outcome panorama, step face emblems, closing world character, monumental footer wordmark)
+- [x] Rebuild `Navbar`, `StudioCanvas`, `ControlPanel`, `LoopOptimizerPanel`, `MarketplaceSection`, `DesktopConnectModal`, and full 7-chapter `App.tsx` keeping 100% of v4.0 studio, straight full-video, free gallery, `.exe`/`.dmg`, and Keep/Delete bridge features
+- [x] Verify tests, TypeScript, Vite build, Vercel production deploy, and live desktop/mobile screenshots

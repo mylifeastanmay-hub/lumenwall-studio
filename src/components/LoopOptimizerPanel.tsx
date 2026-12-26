@@ -46,8 +46,7 @@ export function LoopOptimizerPanel({
       e.target.value = '';
       return;
     }
-    const objectUrl = URL.createObjectURL(file);
-    onVideoLoaded(objectUrl, file);
+    onVideoLoaded(URL.createObjectURL(file), file);
     e.target.value = '';
   };
 
@@ -70,126 +69,107 @@ export function LoopOptimizerPanel({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="glass-panel flex flex-col justify-between gap-4 rounded-2xl p-5 sm:flex-row sm:items-center">
+    <div id="upload" className="grid grid-cols-1 gap-[19px] md:grid-cols-2">
+      {/* Straight Video Upload Card */}
+      <div className="flex flex-col justify-between rounded-[23.8px] bg-[#2668fd] p-7 text-white sm:p-8">
         <div>
-          <span className="mb-1 inline-flex items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/10 px-2.5 py-0.5 font-mono-tech text-[10px] font-medium text-sky-200">
-            <Sparkles className="h-3 w-3" />
-            Full Video • No Trimming or Slicing
-          </span>
-          <h2 className="font-display text-xl font-bold text-white sm:text-2xl">
-            Set Any Video or Photo Straight as Your Wallpaper
-          </h2>
-          <p className="mt-1 max-w-2xl text-sm text-slate-300">
-            Choose a video or photo from your computer. Your full video plays straight from start to finish behind your icons — no cropping, no loop slicing.
+          <span className="lw-tag mb-4">Full Video</span>
+          <div className="mb-3 flex items-center gap-2.5">
+            <Film className="h-7 w-7 text-[#fdcb40]" />
+            <h3 className="type-heading text-white">Drop in any video</h3>
+          </div>
+          <p className="type-body text-white/95">
+            Upload your own .mp4 or .webm (up to 80 MB). It plays straight from start to finish with zero trimming or loop slicing.
           </p>
+          {activeVideoName && sourceMode === 'video' && (
+            <div className="mt-3 inline-flex items-center gap-1.5 rounded-[4.8px] bg-[#a7eb98] px-3 py-1 text-xs font-bold text-black">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Loaded: {activeVideoName}
+            </div>
+          )}
         </div>
 
-        {sourceMode !== 'shader' && (
+        <div className="mt-6 flex flex-wrap gap-2.5">
+          <input
+            ref={videoInputRef}
+            type="file"
+            accept="video/mp4,video/webm"
+            className="hidden"
+            onChange={handleVideoFile}
+          />
           <button
             type="button"
-            onClick={onResetToShader}
-            className="glass-pill flex shrink-0 items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-white hover:bg-white/15"
+            disabled={isBusy}
+            onClick={() => videoInputRef.current?.click()}
+            className="lw-pill lw-pill-yellow"
           >
-            <RotateCcw className="h-3.5 w-3.5 text-sky-300" />
-            Back to Glass Wallpapers
+            <Upload className="h-4 w-4" />
+            Choose Video
           </button>
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {/* Video Upload */}
-        <div className="glass-panel flex flex-col justify-between rounded-2xl p-5">
-          <div>
-            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-sky-400/30 bg-sky-500/15">
-              <Film className="h-5 w-5 text-sky-300" />
-            </div>
-            <h3 className="font-display text-base font-semibold text-white">
-              Upload Your Video (.mp4 / .webm)
-            </h3>
-            <p className="mt-1 text-xs leading-relaxed text-slate-300">
-              Selects your entire video straight as your live wallpaper (max 80 MB) with zero trimming or loop slicing.
-            </p>
-            {activeVideoName && sourceMode === 'video' && (
-              <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1 font-mono-tech text-[11px] text-emerald-200">
-                <CheckCircle2 className="h-3 w-3" />
-                Loaded: {activeVideoName}
-              </div>
-            )}
-          </div>
-          <div className="mt-4 space-y-2">
-            <input
-              ref={videoInputRef}
-              type="file"
-              accept="video/mp4,video/webm"
-              className="hidden"
-              onChange={handleVideoFile}
-            />
+          {sourceMode === 'video' && activeVideoName && onKeepVideo && isConnected && (
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => videoInputRef.current?.click()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 px-4 py-2.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
+              onClick={onKeepVideo}
+              className="lw-pill lw-pill-green"
             >
-              <Upload className="h-4 w-4" />
-              Choose Video File
+              <CheckCircle2 className="h-4 w-4" />
+              Keep Video
             </button>
+          )}
+        </div>
+      </div>
 
-            {sourceMode === 'video' && activeVideoName && onKeepVideo && isConnected && (
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={onKeepVideo}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-[#04130D] transition hover:bg-emerald-400 disabled:opacity-60"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                Keep This Video as My Wallpaper
-              </button>
-            )}
+      {/* Animate Photo Card */}
+      <div className="flex flex-col justify-between rounded-[23.8px] bg-[#fdcb40] p-7 text-black sm:p-8">
+        <div>
+          <span className="lw-tag mb-4">Photo Motion</span>
+          <div className="mb-3 flex items-center gap-2.5">
+            <ImageIcon className="h-7 w-7 text-[#fd4401]" />
+            <h3 className="type-heading text-black">Animate a photo</h3>
           </div>
+          <p className="type-body text-black/90">
+            Turn any favorite .png, .jpg, or .webp photo into gentle, living wave motion right inside the Studio canvas.
+          </p>
+          {activePhotoName && sourceMode === 'photo' && (
+            <div className="mt-3 inline-flex items-center gap-1.5 rounded-[4.8px] bg-white px-3 py-1 text-xs font-bold text-black">
+              <Sparkles className="h-3.5 w-3.5 text-[#fd4401]" />
+              Active: {activePhotoName}
+            </div>
+          )}
         </div>
 
-        {/* Photo Upload */}
-        <div className="glass-panel flex flex-col justify-between rounded-2xl p-5">
-          <div>
-            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-violet-400/30 bg-violet-500/15">
-              <ImageIcon className="h-5 w-5 text-violet-300" />
-            </div>
-            <h3 className="font-display text-base font-semibold text-white">
-              Animate a Photo (.png / .jpg / .webp)
-            </h3>
-            <p className="mt-1 text-xs leading-relaxed text-slate-300">
-              Adds soft, smooth glass wave motion to any still photo right inside the Studio preview frame.
-            </p>
-            {activePhotoName && sourceMode === 'photo' && (
-              <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1 font-mono-tech text-[11px] text-emerald-200">
-                <Sparkles className="h-3 w-3" />
-                Active: {activePhotoName}
-              </div>
-            )}
-          </div>
-          <div className="mt-4">
-            <input
-              ref={photoInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              className="hidden"
-              onChange={handlePhotoFile}
-            />
+        <div className="mt-6 flex flex-wrap gap-2.5">
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={handlePhotoFile}
+          />
+          <button
+            type="button"
+            onClick={() => photoInputRef.current?.click()}
+            className="lw-pill lw-pill-blue"
+          >
+            <Upload className="h-4 w-4" />
+            Choose Photo
+          </button>
+          {sourceMode !== 'shader' && (
             <button
               type="button"
-              onClick={() => photoInputRef.current?.click()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-violet-400/45 bg-violet-500/20 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-violet-500/30"
+              onClick={onResetToShader}
+              className="lw-pill lw-pill-white"
             >
-              <Upload className="h-4 w-4 text-violet-200" />
-              Choose Photo
+              <RotateCcw className="h-4 w-4" />
+              Use Color Glass
             </button>
-          </div>
+          )}
         </div>
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-400/40 bg-rose-500/15 px-4 py-2.5 text-xs text-rose-200">
+        <div className="rounded-[14px] bg-[#ffcccd] px-4 py-3 text-sm font-bold text-black md:col-span-2">
           {error}
         </div>
       )}

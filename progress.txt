@@ -111,3 +111,9 @@
 - Removed unittest and pydoc from EXCLUDES in desktop/build_exe.py and .github/workflows/build-macos-dmg.yml.
 - Hardened desktop/lumenwall_engine.py: _open_video_capture (CAP_FFMPEG + fallback), cv2_ready in /api/status, fail-loud video decode validation, INTER_LINEAR + cap.grab() frame-skipping for 1.0x speed, and pruning superseded kept_*/active_* files in keep().
 - Rebuilt LumenWall.exe (93.30 MB) & verified on user's real 4K MP4 (kept_f57ea4915e1e.mp4): cv2_ready=true, cv2.pyd + opencv_videoio_ffmpeg4130_64.dll loaded, attached=true (progman_behind_defview), os_wallpaper_synced=true, lockscreen_synced=true, OS PNG visually confirmed (1600x900 MEAN_RGB=(130.1,130.1,119.7)), 7 duplicate 66 MB MP4s pruned to 1 file (463 MB reclaimed).
+
+[2026-12-26] Stage 14 — "World of Play" Complete Website Redesign:
+- Applied full color-chapter design system (Butter #fff2b7, Cream #f3efe0, Green #00b351, Mint #a7eb98, Play Blue #2668fd, Orange-Red #fd4401, Sun Yellow #fdcb40, Social Pink #ffcccd, White flat panels #ffffff 9.5px radius, feature cards 23.8px radius, 55.2px toy-piece pill buttons).
+- Loaded Barlow Condensed 900, Nunito Sans 500/700, and Nunito 900 in index.html & src/index.css.
+- Created src/components/PlayWorldArt.tsx with custom 100% original LumenWall opaque flat-vector SVG scenery and characters.
+- Rebuilt Navbar (floating white pill nav + orange-red action + circle icon), StudioCanvas, ControlPanel, LoopOptimizerPanel (straight full-video + photo), MarketplaceSection (free flat cards), DesktopConnectModal (flat white Windows/Mac + Keep/Delete), and 7-chapter App.tsx (hero carousel, inset Studio panel, shuffled feature deck, manifesto + giant blue word sculpture + panorama, towering poster headline + stickers + free gallery, 3-step white reassurance panel, green closing world + monumental white footer).

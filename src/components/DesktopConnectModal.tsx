@@ -1,13 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  CheckCircle2,
-  Download,
-  Loader2,
-  MonitorCheck,
-  Trash2,
-  X,
-  Zap,
-} from 'lucide-react';
+import { CheckCircle2, Download, Loader2, Trash2, X } from 'lucide-react';
 import type { BridgeHealth } from '../types/studio';
 import {
   detectPlatform,
@@ -80,7 +72,7 @@ export function DesktopConnectModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#07090F]/75 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="desktop-connect-title"
@@ -88,161 +80,130 @@ export function DesktopConnectModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-panel relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl p-6">
+      <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-[23.8px] bg-white p-7 text-black sm:p-8">
         <button
           type="button"
           onClick={onClose}
-          className="absolute right-4 top-4 rounded-xl border border-white/10 bg-white/5 p-1.5 text-slate-300 transition hover:bg-white/15 hover:text-white"
+          className="absolute right-4 top-4 inline-flex h-11 w-11 items-center justify-center rounded-full bg-[#f3efe0] text-black transition hover:bg-[#fdcb40]"
           aria-label="Close modal"
         >
-          <X className="h-4 w-4" />
+          <X className="h-5 w-5" />
         </button>
 
-        <div className="mb-4 flex items-center gap-3 pr-8">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-400/40 bg-sky-500/15">
-            {connected ? (
-              <MonitorCheck className="h-5 w-5 text-emerald-300" />
-            ) : (
-              <Download className="h-5 w-5 text-sky-300" />
-            )}
-          </div>
-          <div>
-            <h2 id="desktop-connect-title" className="font-display text-lg font-bold text-white">
-              {connected ? 'Your Laptop Is Connected' : 'Get LumenWall (Free)'}
-            </h2>
-            <p className="text-xs text-slate-400">
-              {connected
-                ? 'Eco Mode active • Desktop & Lock Screen ready'
-                : 'Windows (.exe) & macOS (.dmg) • Zero coding required'}
-            </p>
-          </div>
-        </div>
+        <span className="lw-tag mb-3 bg-[#fff2b7]">
+          {connected ? 'Connected' : 'Free Download'}
+        </span>
+        <h2 id="desktop-connect-title" className="type-heading pr-10 text-black">
+          {connected ? 'Your laptop is ready to play.' : 'Get LumenWall for your laptop.'}
+        </h2>
+        <p className="type-body mt-2 text-black/80">
+          {connected
+            ? 'Keep your current video or shader on your Desktop & Lock Screen, or delete it anytime.'
+            : 'Windows (.exe) & Mac (.dmg). No coding, no PowerShell, sets itself up in seconds.'}
+        </p>
 
-        {connected ? (
-          <div className="space-y-4">
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
-              <Zap className="h-4 w-4 shrink-0 text-emerald-300" />
-              <span>
+        <div className="mt-6">
+          {connected ? (
+            <div className="space-y-4">
+              <div className="rounded-[16px] bg-[#a7eb98] px-4 py-3 text-sm font-bold text-black">
                 {bridgeHealth?.kept
-                  ? 'Wallpaper is Kept — it stays alive even after you close this site or restart.'
-                  : 'Connected and ready — click Keep Wallpaper to save it on Desktop, Lock Screen & Startup.'}
-              </span>
-            </div>
+                  ? 'Wallpaper is Kept — it stays alive even if you close this website or restart.'
+                  : 'Connected and ready! Click Keep Wallpaper to save it on Desktop & Lock Screen.'}
+              </div>
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void onKeep()}
-                className="flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-bold text-[#04130D] transition hover:bg-emerald-400 disabled:opacity-60"
-              >
-                {isBusy ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="h-4 w-4" />
-                )}
-                Keep Wallpaper
-              </button>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void onDelete()}
-                className="flex items-center justify-center gap-2 rounded-xl border border-rose-400/50 bg-rose-500/15 px-4 py-3 text-sm font-bold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-60"
-              >
-                <Trash2 className="h-4 w-4" />
-                Delete Wallpaper
-              </button>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void onKeep()}
+                  className="lw-pill lw-pill-green w-full"
+                >
+                  {isBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                  Keep Wallpaper
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void onDelete()}
+                  className="lw-pill lw-pill-orange w-full"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  Delete Wallpaper
+                </button>
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {detectedOs === 'mac' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleDownloadMac}
-                    className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-violet-500 px-4 py-3 text-sm font-bold text-white shadow-cyan-glow transition hover:brightness-110"
-                  >
-                    <Download className="h-4 w-4" />
-                    Mac (.dmg)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadWin}
-                    className="flex items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/[0.06] px-4 py-3 text-sm font-semibold text-white transition hover:bg-white/15"
-                  >
-                    <Download className="h-4 w-4 text-sky-300" />
-                    Windows (.exe)
-                  </button>
-                </>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {detectedOs === 'mac' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleDownloadMac}
+                      className="lw-pill lw-pill-blue w-full"
+                    >
+                      <Download className="h-4 w-4" />
+                      Mac (.dmg)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadWin}
+                      className="lw-pill lw-pill-yellow w-full"
+                    >
+                      <Download className="h-4 w-4" />
+                      Windows (.exe)
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleDownloadWin}
+                      className="lw-pill lw-pill-blue w-full"
+                    >
+                      <Download className="h-4 w-4" />
+                      Windows (.exe)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadMac}
+                      className="lw-pill lw-pill-yellow w-full"
+                    >
+                      <Download className="h-4 w-4" />
+                      Mac (.dmg)
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {activeInstructions === 'mac' ? (
+                <ol className="space-y-2 rounded-[16px] bg-[#f3efe0] p-4 text-sm font-medium text-black">
+                  <li><strong>1.</strong> Download <strong>LumenWall.dmg</strong>.</li>
+                  <li><strong>2.</strong> Open it and drag <strong>LumenWall</strong> into <strong>Applications</strong>.</li>
+                  <li><strong>3.</strong> Open it once, then click <strong>Keep Wallpaper</strong>!</li>
+                </ol>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleDownloadWin}
-                    className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-violet-500 px-4 py-3 text-sm font-bold text-white shadow-cyan-glow transition hover:brightness-110"
-                  >
-                    <Download className="h-4 w-4" />
-                    Windows (.exe)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadMac}
-                    className="flex items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/[0.06] px-4 py-3 text-sm font-semibold text-white transition hover:bg-white/15"
-                  >
-                    <Download className="h-4 w-4 text-sky-300" />
-                    Mac (.dmg)
-                  </button>
-                </>
+                <ol className="space-y-2 rounded-[16px] bg-[#f3efe0] p-4 text-sm font-medium text-black">
+                  <li><strong>1.</strong> Download <strong>LumenWall.exe</strong>.</li>
+                  <li><strong>2.</strong> Double-click it once — zero PowerShell, zero setup wizard.</li>
+                  <li><strong>3.</strong> Click <strong>Keep Wallpaper</strong> to save it on Desktop &amp; Lock Screen!</li>
+                </ol>
+              )}
+
+              {downloadedOs && (
+                <div className="flex items-center gap-2 rounded-[14px] bg-[#fff2b7] px-4 py-2.5 text-xs font-bold text-black">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#2668fd]" />
+                  Waiting for {downloadedOs === 'mac' ? 'LumenWall' : 'LumenWall.exe'} to open — it connects automatically…
+                </div>
               )}
             </div>
-
-            {activeInstructions === 'mac' ? (
-              <ol className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-4 text-xs leading-relaxed text-slate-200">
-                <li>
-                  <strong className="text-sky-300">1.</strong> Click <strong>Mac (.dmg)</strong> above to download <strong>LumenWall.dmg</strong>.
-                </li>
-                <li>
-                  <strong className="text-sky-300">2.</strong> Open <strong>LumenWall.dmg</strong>, drag <strong>LumenWall</strong> into <strong>Applications</strong>, and launch it once.
-                </li>
-                <li>
-                  <strong className="text-sky-300">3.</strong> Click <strong>Keep Wallpaper</strong> — your Mac Desktop &amp; Lock Screen update automatically and stay alive even after closing this site.
-                </li>
-              </ol>
-            ) : (
-              <ol className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-4 text-xs leading-relaxed text-slate-200">
-                <li>
-                  <strong className="text-sky-300">1.</strong> Click <strong>Windows (.exe)</strong> above to download <strong>LumenWall.exe</strong>.
-                </li>
-                <li>
-                  <strong className="text-sky-300">2.</strong> Open <strong>LumenWall.exe</strong> once — it sets itself up automatically in seconds (no PowerShell, no setup wizard).
-                </li>
-                <li>
-                  <strong className="text-sky-300">3.</strong> Click <strong>Keep Wallpaper</strong> — your Desktop, Lock Screen &amp; Startup stay updated even if you close this site.
-                </li>
-              </ol>
-            )}
-
-            {downloadedOs && (
-              <div className="flex items-center gap-2 rounded-xl border border-sky-400/35 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Download started ({downloadedOs === 'mac' ? 'LumenWall.dmg' : 'LumenWall.exe'})! Open LumenWall and this window will connect automatically…
-              </div>
-            )}
-
-            <p className="text-[11px] leading-relaxed text-slate-400">
-              Your crisp LumenWall wallpaper appears immediately on the Lock Screen before you enter your password, then smoothly animates once you unlock. Auto-pauses whenever you open a fullscreen or maximized app so battery impact stays near zero.
-            </p>
-          </div>
-        )}
+          )}
+        </div>
 
         {statusMsg && (
           <div
-            className={`mt-4 rounded-xl border px-3 py-2 text-xs ${
-              statusKind === 'ok'
-                ? 'border-emerald-400/40 bg-emerald-500/10 text-emerald-200'
-                : 'border-rose-400/40 bg-rose-500/10 text-rose-200'
+            className={`mt-4 rounded-[14px] px-4 py-2.5 text-xs font-bold text-black ${
+              statusKind === 'ok' ? 'bg-[#a7eb98]' : 'bg-[#ffcccd]'
             }`}
           >
             {statusMsg}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  BatteryCharging,
   Clock,
   Folder,
   Globe,
@@ -11,9 +12,8 @@ import {
   Search,
   Terminal,
   Trash2,
-  Wifi,
-  BatteryCharging,
   Volume2,
+  Wifi,
 } from 'lucide-react';
 import type { ContrastReport, StudioParams } from '../types/studio';
 import { LumenWallRenderer } from '../lib/webglStudio';
@@ -28,11 +28,11 @@ interface StudioCanvasProps {
 }
 
 const DESKTOP_ICONS = [
-  { label: 'This PC', icon: HardDrive, accent: 'text-sky-300' },
-  { label: 'Projects', icon: Folder, accent: 'text-amber-300' },
-  { label: 'Terminal', icon: Terminal, accent: 'text-emerald-300' },
-  { label: 'Browser', icon: Globe, accent: 'text-violet-300' },
-  { label: 'Recycle Bin', icon: Trash2, accent: 'text-slate-300' },
+  { label: 'This PC', icon: HardDrive, bg: 'bg-[#2668fd]' },
+  { label: 'Projects', icon: Folder, bg: 'bg-[#fdcb40]' },
+  { label: 'Videos', icon: Terminal, bg: 'bg-[#00b351]' },
+  { label: 'Browser', icon: Globe, bg: 'bg-[#fd4401]' },
+  { label: 'Trash', icon: Trash2, bg: 'bg-white' },
 ];
 
 export function StudioCanvas({
@@ -56,7 +56,6 @@ export function StudioCanvas({
   const [isPlaying, setIsPlaying] = useState(true);
   const [backend, setBackend] = useState<'webgl2' | 'canvas2d'>('webgl2');
   const [fps, setFps] = useState(60);
-  const [phaseReadout, setPhaseReadout] = useState(0);
   const [clockText, setClockText] = useState(() =>
     new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   );
@@ -93,12 +92,10 @@ export function StudioCanvas({
     return () => window.clearInterval(id);
   }, []);
 
-  // Upload static photo texture when changed
   useEffect(() => {
     rendererRef.current?.setPhoto(photoImage);
   }, [photoImage]);
 
-  // Main WebGL2 render loop + cleanup on unmount
   useEffect(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
@@ -134,7 +131,6 @@ export function StudioCanvas({
         phase = (phase + dt / effectivePeriod) % 1;
       }
 
-      // Smooth damped mouse parallax
       const m = mouseRef.current;
       m.x += (m.tx - m.x) * Math.min(1, dt * 6);
       m.y += (m.ty - m.y) * Math.min(1, dt * 6);
@@ -143,17 +139,13 @@ export function StudioCanvas({
         renderer.render(p, phase, m.x, m.y);
       }
 
-      // FPS counter
       frameCount += 1;
       if (now - fpsWindowStart >= 600) {
-        const measuredFps = Math.round((frameCount * 1000) / (now - fpsWindowStart));
-        setFps(measuredFps);
-        setPhaseReadout(phase);
+        setFps(Math.round((frameCount * 1000) / (now - fpsWindowStart)));
         frameCount = 0;
         fpsWindowStart = now;
       }
 
-      // Periodic WCAG contrast sampling (~every 700ms)
       if (!fullscreenPlayer && now - sampleTimerRef.current >= 700) {
         sampleTimerRef.current = now;
         const vid = videoRef.current;
@@ -216,17 +208,15 @@ export function StudioCanvas({
       onPointerLeave={handlePointerLeave}
       className={
         fullscreenPlayer
-          ? 'fixed inset-0 h-screen w-screen overflow-hidden bg-[#07090F]'
-          : 'glass-panel relative aspect-video w-full overflow-hidden rounded-2xl bg-[#07090F]'
+          ? 'fixed inset-0 h-screen w-screen overflow-hidden bg-black'
+          : 'relative aspect-video w-full overflow-hidden rounded-[23.8px] bg-black'
       }
     >
-      {/* Live WebGL2 / Fallback 2D Canvas */}
       <canvas
         ref={canvasRef}
         className={`h-full w-full object-cover ${showVideo ? 'hidden' : 'block'}`}
       />
 
-      {/* Live Uploaded Video Preview */}
       {showVideo && videoUrl && (
         <>
           <video
@@ -245,31 +235,34 @@ export function StudioCanvas({
         </>
       )}
 
-      {/* Optional Glass Clock HUD Widget */}
       {params.showClockHud && !fullscreenPlayer && (
-        <div className="pointer-events-none absolute right-3 top-3 rounded-2xl border border-white/15 bg-[#07090F]/45 px-3.5 py-2 text-right backdrop-blur-xl sm:right-5 sm:top-5 sm:px-4 sm:py-2.5">
-          <div className="font-display text-lg font-bold tracking-tight text-white sm:text-2xl">
+        <div className="pointer-events-none absolute right-3 top-3 rounded-[16px] bg-white px-3.5 py-2 text-right text-black sm:right-5 sm:top-5 sm:px-4 sm:py-2.5">
+          <div className="font-rounded text-lg font-extrabold leading-none sm:text-2xl">
             {clockText}
           </div>
-          <div className="font-mono-tech text-[10px] uppercase tracking-wider text-sky-200/80">
+          <div className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-[#2668fd]">
             {dateText}
           </div>
         </div>
       )}
 
-      {/* Toggleable Realistic Windows 11 Desktop Overlay */}
       {params.showDesktopOverlay && !fullscreenPlayer && (
         <>
-          {/* Left desktop icon column */}
-          <div className="pointer-events-none absolute left-2.5 top-3 flex flex-col gap-2 sm:left-4 sm:top-4 sm:gap-3">
+          <div className="pointer-events-none absolute left-2.5 top-3 flex flex-col gap-2 sm:left-4 sm:top-4 sm:gap-2.5">
             {DESKTOP_ICONS.map((item) => {
               const Icon = item.icon;
+              const isLight = item.bg === 'bg-white' || item.bg === 'bg-[#fdcb40]';
               return (
-                <div key={item.label} className="flex w-12 flex-col items-center gap-0.5 sm:w-14 sm:gap-1">
-                  <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/15 bg-white/10 backdrop-blur-md sm:h-8 sm:w-8">
-                    <Icon className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${item.accent}`} />
+                <div
+                  key={item.label}
+                  className="flex w-12 flex-col items-center gap-0.5 sm:w-14 sm:gap-1"
+                >
+                  <div
+                    className={`flex h-7 w-7 items-center justify-center rounded-[9.5px] sm:h-8 sm:w-8 ${item.bg}`}
+                  >
+                    <Icon className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${isLight ? 'text-black' : 'text-white'}`} />
                   </div>
-                  <span className="max-w-full truncate text-center text-[9px] font-medium text-[#F8FAFC] drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] sm:text-[10px]">
+                  <span className="max-w-full truncate text-center text-[9px] font-bold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)] sm:text-[10px]">
                     {item.label}
                   </span>
                 </div>
@@ -277,62 +270,62 @@ export function StudioCanvas({
             })}
           </div>
 
-          {/* Bottom taskbar safe-zone preview */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-8 items-center justify-between border-t border-white/15 bg-[#07090F]/55 px-3 backdrop-blur-xl sm:h-10 sm:px-4">
-            <div className="hidden items-center gap-1.5 font-mono-tech text-[10px] text-slate-300 sm:flex">
-              <Monitor className="h-3.5 w-3.5 text-sky-300" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-9 items-center justify-between bg-black/75 px-3 sm:h-11 sm:px-4">
+            <div className="hidden items-center gap-1.5 text-[11px] font-bold text-white sm:flex">
+              <Monitor className="h-3.5 w-3.5 text-[#a7eb98]" />
               <span>Desktop Preview</span>
             </div>
             <div className="mx-auto flex items-center gap-2 sm:mx-0">
-              <span className="flex h-5 w-5 items-center justify-center rounded bg-sky-500/30 text-sky-200 sm:h-6 sm:w-6">
+              <span className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-[#2668fd] text-white">
                 <Search className="h-3 w-3" />
               </span>
-              <span className="flex h-5 w-5 items-center justify-center rounded bg-violet-500/30 text-violet-200 sm:h-6 sm:w-6">
+              <span className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-[#fdcb40] text-black">
                 <Folder className="h-3 w-3" />
               </span>
-              <span className="flex h-5 w-5 items-center justify-center rounded bg-emerald-500/30 text-emerald-200 sm:h-6 sm:w-6">
+              <span className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-[#00b351] text-white">
                 <Terminal className="h-3 w-3" />
               </span>
-              <span className="flex h-5 w-5 items-center justify-center rounded bg-white/15 text-white sm:h-6 sm:w-6">
+              <span className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-[#fd4401] text-white">
                 <Globe className="h-3 w-3" />
               </span>
             </div>
-            <div className="hidden items-center gap-2 text-slate-200 sm:flex">
-              <Wifi className="h-3 w-3" />
-              <Volume2 className="h-3 w-3" />
-              <BatteryCharging className="h-3.5 w-3.5 text-emerald-300" />
-              <span className="font-mono-tech text-[10px]">{clockText}</span>
+            <div className="hidden items-center gap-2 text-white sm:flex">
+              <Wifi className="h-3.5 w-3.5" />
+              <Volume2 className="h-3.5 w-3.5" />
+              <BatteryCharging className="h-3.5 w-3.5 text-[#a7eb98]" />
+              <span className="text-[11px] font-bold">{clockText}</span>
             </div>
           </div>
         </>
       )}
 
-      {/* Telemetry HUD bar (studio mode only) */}
       {!fullscreenPlayer && (
         <div
           className={`absolute left-3 flex flex-wrap items-center gap-1.5 ${
-            params.showDesktopOverlay ? 'bottom-10 sm:bottom-12' : 'bottom-3'
+            params.showDesktopOverlay ? 'bottom-11 sm:bottom-14' : 'bottom-3'
           }`}
         >
           <button
             type="button"
             onClick={() => setIsPlaying((prev) => !prev)}
-            className="glass-pill flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono-tech text-[11px] font-medium text-white transition hover:bg-white/15"
+            className="inline-flex items-center gap-1.5 rounded-[47.6px] bg-white px-3 py-1.5 text-[11px] font-bold text-black transition hover:bg-[#fdcb40]"
             aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
           >
-            {isPlaying ? <Pause className="h-3 w-3 text-sky-300" /> : <Play className="h-3 w-3 text-emerald-300" />}
+            {isPlaying ? (
+              <Pause className="h-3 w-3 text-[#2668fd]" />
+            ) : (
+              <Play className="h-3 w-3 text-[#00b351]" />
+            )}
             <span>{isPlaying ? 'LIVE' : 'PAUSED'}</span>
           </button>
 
-          <span className="glass-pill flex items-center gap-1 rounded-lg px-2 py-1 font-mono-tech text-[10px] text-slate-200">
-            <Repeat className="h-3 w-3 text-violet-300" />
-            {params.sourceMode === 'video' && videoUrl
-              ? 'Full Video'
-              : `${params.loopPeriod}s • θ=${Math.round(phaseReadout * 360)}°`}
+          <span className="inline-flex items-center gap-1 rounded-[47.6px] bg-white px-3 py-1.5 text-[11px] font-bold text-black">
+            <Repeat className="h-3 w-3 text-[#fd4401]" />
+            {params.sourceMode === 'video' && videoUrl ? 'Full Video' : `${params.loopPeriod}s`}
           </span>
 
-          <span className="glass-pill hidden items-center gap-1 rounded-lg px-2 py-1 font-mono-tech text-[10px] text-slate-200 sm:flex">
-            <Clock className="h-3 w-3 text-sky-300" />
+          <span className="hidden items-center gap-1 rounded-[47.6px] bg-white px-3 py-1.5 text-[11px] font-bold text-black sm:inline-flex">
+            <Clock className="h-3 w-3 text-[#2668fd]" />
             {fps} FPS • {backend === 'webgl2' ? 'WebGL2' : 'Canvas2D'}
           </span>
         </div>

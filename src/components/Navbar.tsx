@@ -1,107 +1,113 @@
-import { Download, Film, Grid2X2, MonitorCheck, Sparkles } from 'lucide-react';
+import { Download, Mail, Menu, X } from 'lucide-react';
+import { useState } from 'react';
 import type { BridgeHealth } from '../types/studio';
 
-export type ActiveTab = 'studio' | 'loop-lab' | 'marketplace';
-
 interface NavbarProps {
-  activeTab: ActiveTab;
-  onTabChange: (tab: ActiveTab) => void;
   onOpenConnect: () => void;
   bridgeHealth: BridgeHealth | null;
 }
 
-const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Sparkles }> = [
-  { id: 'studio', label: 'Studio', icon: Sparkles },
-  { id: 'loop-lab', label: 'Upload Video', icon: Film },
-  { id: 'marketplace', label: 'Free Wallpapers', icon: Grid2X2 },
+const NAV_LINKS = [
+  { href: '#studio', label: 'Studio' },
+  { href: '#upload', label: 'Upload' },
+  { href: '#wallpapers', label: 'Wallpapers' },
+  { href: '#how-it-works', label: 'How it works' },
 ];
 
-export function Navbar({
-  activeTab,
-  onTabChange,
-  onOpenConnect,
-  bridgeHealth,
-}: NavbarProps) {
+export function Navbar({ onOpenConnect, bridgeHealth }: NavbarProps) {
   const isConnected = Boolean(bridgeHealth?.connected);
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
-    <header className="sticky top-0 z-40 w-full px-3 pt-3 sm:px-6">
-      <div className="glass-panel mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2.5 sm:px-4">
-        {/* Brand */}
-        <button
-          type="button"
-          onClick={() => onTabChange('studio')}
-          className="flex items-center gap-2.5 rounded-xl px-1 py-0.5 text-left transition hover:opacity-90"
+    <header className="pointer-events-none fixed inset-x-0 top-0 z-40 px-4 pt-4 sm:px-[47.6px] sm:pt-5">
+      <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3">
+        {/* Standalone small identity mark at upper left */}
+        <a
+          href="#hero"
+          className="pointer-events-auto inline-flex h-[55.2px] items-center gap-2.5 rounded-[47.6px] bg-white px-4 text-black transition hover:-translate-y-0.5"
         >
-          <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/20 bg-gradient-to-br from-sky-400/30 to-violet-500/35 shadow-cyan-glow">
-            <span className="h-3.5 w-3.5 rounded-[5px] border border-white/70 bg-sky-400/40" />
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#2668fd]">
+            <span className="h-3.5 w-3.5 rounded-[4px] bg-[#fdcb40]" />
           </span>
-          <span className="flex flex-col leading-none">
-            <span className="font-display text-sm font-bold tracking-tight text-white sm:text-base">
-              LumenWall
-            </span>
-            <span className="font-mono-tech text-[10px] text-emerald-300/90">
-              100% Free • Windows &amp; Mac
-            </span>
-          </span>
-        </button>
-
-        {/* Primary CTA */}
-        <button
-          type="button"
-          onClick={onOpenConnect}
-          className={`order-2 flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 sm:order-3 sm:px-4 sm:py-2 ${
-            isConnected
-              ? 'border-emerald-400/50 bg-gradient-to-r from-emerald-500/30 to-sky-500/30 shadow-[0_0_20px_rgba(16,185,129,0.22)]'
-              : 'border-sky-400/55 bg-gradient-to-r from-sky-500 to-violet-500 shadow-cyan-glow'
-          }`}
-        >
           <span
-            className={`h-2 w-2 rounded-full ${
-              isConnected
-                ? 'bg-emerald-300 shadow-[0_0_8px_#34d399]'
-                : 'bg-white shadow-[0_0_6px_#ffffff]'
-            }`}
-          />
-          {isConnected ? (
-            <>
-              <MonitorCheck className="h-3.5 w-3.5 shrink-0" />
-              <span>Keep / Delete</span>
-            </>
-          ) : (
-            <>
-              <Download className="h-3.5 w-3.5 shrink-0" />
-              <span>Download App (Free)</span>
-            </>
-          )}
-        </button>
+            className="text-[19px] font-black lowercase leading-none tracking-[-0.03em] text-black"
+            style={{ fontFamily: "'Nunito', Arial, sans-serif" }}
+          >
+            lumenwall
+          </span>
+        </a>
 
-        {/* Tabs */}
-        <nav
-          aria-label="Primary"
-          className="order-3 flex w-full items-center gap-1 overflow-x-auto pb-0.5 sm:order-2 sm:w-auto sm:pb-0"
-        >
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onTabChange(item.id)}
-                className={`flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition sm:px-3 ${
-                  active
-                    ? 'border border-white/20 bg-white/10 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
-                    : 'border border-transparent text-slate-300/80 hover:bg-white/5 hover:text-white'
-                }`}
+        {/* Right-aligned floating white link capsule + orange-red action pill + round button */}
+        <div className="pointer-events-auto flex items-center gap-2.5">
+          <nav
+            aria-label="Primary"
+            className="hidden h-[55.2px] items-center gap-1 rounded-[47.6px] bg-white px-3 md:flex"
+          >
+            {NAV_LINKS.map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                className="inline-flex h-10 items-center gap-1.5 rounded-[47.6px] px-4 text-[16.5px] font-medium tracking-[-0.02em] text-black transition hover:bg-[#f3efe0]"
               >
-                <Icon className={`h-3.5 w-3.5 ${active ? 'text-sky-300' : 'text-slate-400'}`} />
                 <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+              </a>
+            ))}
+          </nav>
+
+          {/* Independent Orange-Red Action Pill */}
+          <button
+            type="button"
+            onClick={onOpenConnect}
+            className="lw-pill lw-pill-orange h-[55.2px] px-5 sm:px-[26.7px]"
+          >
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                isConnected ? 'bg-[#a7eb98]' : 'bg-[#fff2b7]'
+              }`}
+            />
+            <span>{isConnected ? 'Keep / Delete' : 'Get Free App'}</span>
+          </button>
+
+          {/* Independent Round Action Button */}
+          <button
+            type="button"
+            onClick={onOpenConnect}
+            aria-label="Download or manage app"
+            className="hidden h-[55px] w-[55px] shrink-0 items-center justify-center rounded-full bg-white text-[#2668fd] transition hover:-translate-y-0.5 sm:inline-flex"
+          >
+            {isConnected ? <Mail className="h-5 w-5" /> : <Download className="h-5 w-5" />}
+          </button>
+
+          {/* Mobile menu toggle */}
+          <button
+            type="button"
+            onClick={() => setMobileOpen((prev) => !prev)}
+            aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
+            className="inline-flex h-[55px] w-[55px] shrink-0 items-center justify-center rounded-full bg-white text-black md:hidden"
+          >
+            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
+        </div>
       </div>
+
+      {/* Mobile floating dropdown capsule */}
+      {mobileOpen && (
+        <nav
+          aria-label="Mobile navigation"
+          className="pointer-events-auto mx-auto mt-3 flex max-w-[1440px] flex-col gap-1 rounded-[23.8px] bg-white p-3 md:hidden"
+        >
+          {NAV_LINKS.map((item) => (
+            <a
+              key={item.href}
+              href={item.href}
+              onClick={() => setMobileOpen(false)}
+              className="rounded-[14px] px-4 py-3 text-[18px] font-bold tracking-[-0.02em] text-black hover:bg-[#f3efe0]"
+            >
+              {item.label}
+            </a>
+          ))}
+        </nav>
+      )}
     </header>
   );
 }

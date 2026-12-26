@@ -2,13 +2,34 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --color-blue: #2668fd;
+  --color-orange: #fd4401;
+  --color-yellow: #fdcb40;
+  --color-green: #00b351;
+  --color-mint: #a7eb98;
+  --color-butter: #fff2b7;
+  --color-salmon: #ffcccd;
+  --color-ink: #000000;
+  --color-canvas: #f3efe0;
+  --color-white: #ffffff;
+}
+
 @layer base {
-  html,
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    overflow-x: clip;
+  }
+
   body {
-    background-color: #07090f;
-    color: #f1f5f9;
-    overflow-x: hidden;
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    overflow-x: clip;
+    font-family: 'Nunito Sans', Arial, sans-serif;
+    font-weight: 500;
+    letter-spacing: -0.02em;
   }
 
   * {
@@ -16,135 +37,244 @@
   }
 }
 
+/* Typography Recipes */
+.type-display {
+  font-family: 'Barlow Condensed', Impact, sans-serif;
+  font-weight: 900;
+  text-transform: uppercase;
+  line-height: 0.8;
+  letter-spacing: 0;
+  font-size: clamp(3.6rem, 13.5vw, 214.3px);
+}
+
+.type-manifesto {
+  font-family: 'Barlow Condensed', Impact, sans-serif;
+  font-weight: 900;
+  text-transform: uppercase;
+  line-height: 0.84;
+  letter-spacing: 0;
+  font-size: clamp(2.1rem, 4.3vw, 61.9px);
+}
+
+.type-word-sculpture {
+  font-family: 'Nunito', Arial, sans-serif;
+  font-weight: 900;
+  text-transform: lowercase;
+  line-height: 0.88;
+  letter-spacing: -0.02em;
+  font-size: clamp(5.5rem, 29vw, 480px);
+}
+
+.type-heading {
+  font-family: 'Nunito Sans', Arial, sans-serif;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  font-size: clamp(1.45rem, 2.3vw, 33.3px);
+}
+
+.type-heading-small {
+  font-family: 'Nunito Sans', Arial, sans-serif;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  font-size: clamp(1.1rem, 1.65vw, 23.8px);
+}
+
+.type-body {
+  font-family: 'Nunito Sans', Arial, sans-serif;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-size: clamp(0.95rem, 1.25vw, 19px);
+}
+
+.type-eyebrow {
+  font-family: 'Nunito Sans', Arial, sans-serif;
+  font-weight: 700;
+  text-transform: uppercase;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  font-size: 13.7px;
+}
+
 .font-display {
-  font-family: 'Space Grotesk', system-ui, sans-serif;
+  font-family: 'Barlow Condensed', Impact, sans-serif;
+}
+
+.font-rounded {
+  font-family: 'Nunito Sans', Arial, sans-serif;
 }
 
 .font-mono-tech {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-family: 'Nunito Sans', Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Smoked Dark Glassmorphism surface tokens */
-.glass-panel {
-  background: rgba(15, 20, 34, 0.58);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+/* Toy-piece pill buttons (55.2px high, 26.7px horiz pad, 47.6px radius) */
+.lw-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  height: 55.2px;
+  padding: 0 26.7px;
+  border-radius: 47.6px;
+  font-family: 'Nunito Sans', Arial, sans-serif;
+  font-weight: 700;
+  font-size: 16.5px;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 0.15s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.glass-panel-subtle {
-  background: rgba(15, 20, 34, 0.42);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+.lw-pill:hover:not(:disabled) {
+  transform: translateY(-2px);
 }
 
-.glass-pill {
-  background: rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+.lw-pill:active:not(:disabled) {
+  transform: translateY(0);
 }
 
-/* Aurora ambient glow behind frosted panels */
-.aurora-bg {
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
+.lw-pill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
-.aurora-blob-cyan {
-  position: absolute;
-  top: -12%;
-  left: -8%;
-  width: 52vw;
-  height: 52vw;
-  max-width: 720px;
-  max-height: 720px;
-  border-radius: 9999px;
-  background: radial-gradient(circle, rgba(56, 189, 248, 0.2) 0%, rgba(56, 189, 248, 0) 68%);
-  filter: blur(72px);
+.lw-pill-blue {
+  background: var(--color-blue);
+  color: var(--color-white);
 }
 
-.aurora-blob-violet {
-  position: absolute;
-  top: 18%;
-  right: -10%;
-  width: 56vw;
-  height: 56vw;
-  max-width: 780px;
-  max-height: 780px;
-  border-radius: 9999px;
-  background: radial-gradient(circle, rgba(139, 92, 246, 0.22) 0%, rgba(139, 92, 246, 0) 68%);
-  filter: blur(80px);
+.lw-pill-orange {
+  background: var(--color-orange);
+  color: var(--color-white);
 }
 
-.aurora-blob-deep {
-  position: absolute;
-  bottom: -18%;
-  left: 28%;
-  width: 48vw;
-  height: 48vw;
-  max-width: 640px;
-  max-height: 640px;
-  border-radius: 9999px;
-  background: radial-gradient(circle, rgba(14, 165, 233, 0.14) 0%, rgba(14, 165, 233, 0) 70%);
-  filter: blur(90px);
+.lw-pill-yellow {
+  background: var(--color-yellow);
+  color: var(--color-ink);
 }
 
-/* Custom sleek range slider */
+.lw-pill-green {
+  background: var(--color-green);
+  color: var(--color-white);
+}
+
+.lw-pill-cream {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+}
+
+.lw-pill-white {
+  background: var(--color-white);
+  color: var(--color-ink);
+}
+
+/* Flat white practical panel (no outline, no shadow) */
+.lw-panel-white {
+  background: var(--color-white);
+  border-radius: 9.5px;
+  box-shadow: none;
+}
+
+/* Flat feature deck card */
+.lw-feature-card {
+  border-radius: 23.8px;
+  box-shadow: none;
+}
+
+/* Tag pill */
+.lw-tag {
+  display: inline-flex;
+  align-items: center;
+  background: var(--color-white);
+  color: var(--color-ink);
+  border-radius: 4.8px;
+  padding: 6.7px 8px 4.5px;
+  font-family: 'Nunito Sans', Arial, sans-serif;
+  font-weight: 700;
+  font-size: 13.7px;
+  line-height: 1.1;
+  text-transform: uppercase;
+}
+
+/* Chunky flat range slider */
 input[type='range'].lw-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 5px;
+  height: 8px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.12);
+  background: #e2dcc6;
   outline: none;
 }
 
 input[type='range'].lw-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 15px;
-  height: 15px;
+  width: 22px;
+  height: 22px;
   border-radius: 9999px;
-  background: linear-gradient(135deg, #38bdf8, #8b5cf6);
-  border: 2px solid #f8fafc;
+  background: var(--color-blue);
+  border: 3px solid var(--color-white);
   cursor: pointer;
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
   transition: transform 0.15s ease;
 }
 
 input[type='range'].lw-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
+  transform: scale(1.12);
 }
 
 input[type='range'].lw-slider::-moz-range-thumb {
-  width: 15px;
-  height: 15px;
+  width: 22px;
+  height: 22px;
   border-radius: 9999px;
-  background: linear-gradient(135deg, #38bdf8, #8b5cf6);
-  border: 2px solid #f8fafc;
+  background: var(--color-blue);
+  border: 3px solid var(--color-white);
   cursor: pointer;
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
 }
 
-/* Subtle scrollbar */
+/* Gentle cloud drift */
+@keyframes cloud-drift-left {
+  0%, 100% { transform: translateX(0px); }
+  50% { transform: translateX(18px); }
+}
+
+@keyframes cloud-drift-right {
+  0%, 100% { transform: translateX(0px); }
+  50% { transform: translateX(-18px); }
+}
+
+.cloud-drift-l {
+  animation: cloud-drift-left 9s ease-in-out infinite;
+}
+
+.cloud-drift-r {
+  animation: cloud-drift-right 11s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloud-drift-l,
+  .cloud-drift-r {
+    animation: none;
+  }
+}
+
+/* Clean light scrollbar */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #07090f;
+  background: var(--color-canvas);
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
+  background: #cbbfa0;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(56, 189, 248, 0.4);
+  background: var(--color-blue);
 }
