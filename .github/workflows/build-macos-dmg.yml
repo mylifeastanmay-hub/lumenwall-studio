@@ -74,8 +74,6 @@ jobs:
             --exclude-module pandas \
             --exclude-module IPython \
             --exclude-module pytest \
-            --exclude-module unittest \
-            --exclude-module pydoc \
             desktop/lumenwall_app.py
 
       - name: Package LumenWall.dmg

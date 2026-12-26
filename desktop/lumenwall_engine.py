@@ -499,6 +499,25 @@ def backup_original_wallpaper(
     return str(detected)
 
 
+def _open_video_capture(video_path: str) -> Any:
+    import cv2  # type: ignore
+
+    cap = cv2.VideoCapture(video_path, cv2.CAP_FFMPEG)
+    if cap.isOpened():
+        return cap
+    cap.release()
+    return cv2.VideoCapture(video_path)
+
+
+def _is_cv2_ready() -> bool:
+    try:
+        import cv2  # type: ignore  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
 def render_keyframe_png(
     preset: dict[str, Any],
     video_path: Optional[Path] = None,
@@ -521,7 +540,7 @@ def render_keyframe_png(
         try:
             import cv2  # type: ignore
 
-            cap = cv2.VideoCapture(str(video_path))
+            cap = _open_video_capture(str(video_path))
             try:
                 if cap.isOpened():
                     ok, frame = cap.read()
@@ -1382,6 +1401,7 @@ class LumenWallEngine:
             return {
                 "generation": self.generation,
                 "active_video": self.active_video,
+                "cv2_ready": _is_cv2_ready(),
                 "preset": dict(self.active_preset),
                 "paused": self.paused,
                 "on_battery": self.on_battery,
@@ -1418,6 +1438,7 @@ class LumenWallEngine:
                 "on_battery": self.on_battery,
                 "active_url": self.active_url,
                 "active_video": self.active_video,
+                "cv2_ready": _is_cv2_ready(),
                 "preset": dict(self.active_preset),
                 "platform": sys.platform,
             }
@@ -1490,17 +1511,23 @@ class LumenWallEngine:
             else:
                 validated_preset = url_preset
         else:
-            if (
-                self.backend.startswith("native")
-                and self.enable_desktop_attach
-                and importlib.util.find_spec("cv2") is None
-            ):
-                raise ValueError(
-                    "OpenCV (opencv-python-headless) is required for native video playback."
-                )
             validated_video = validate_video_path(
                 video_path or "", allowed_dirs=self.allowed_video_dirs, must_exist=True
             )
+            if self.backend.startswith("native") and self.enable_desktop_attach:
+                try:
+                    import cv2  # type: ignore  # noqa: F401
+                except Exception as exc:
+                    raise ValueError(f"Video decoder (OpenCV/NumPy) unavailable: {exc}") from exc
+                cap = _open_video_capture(str(validated_video))
+                try:
+                    ok, frame = cap.read() if cap.isOpened() else (False, None)
+                    if not ok or frame is None:
+                        raise ValueError(
+                            f"Could not decode video '{validated_video.name}'. Use standard H.264 MP4 or VP8/VP9 WebM."
+                        )
+                finally:
+                    cap.release()
             validated_preset = validate_preset(preset or self.active_preset)
 
         with self._lock:
@@ -1565,6 +1592,28 @@ class LumenWallEngine:
 
             if self.enable_desktop_attach:
                 save_kept_state(state_data)
+                # Prune superseded kept_*/active_* videos so disk usage stays bounded to 1 active file
+                try:
+                    vid_dir = default_video_storage_dir().resolve(strict=False)
+                    keep_resolved = (
+                        Path(state_data["video"]).resolve(strict=False)
+                        if state_data.get("video")
+                        else None
+                    )
+                    if vid_dir.is_dir():
+                        for item in vid_dir.iterdir():
+                            if not item.is_file():
+                                continue
+                            if not (item.name.startswith("kept_") or item.name.startswith("active_")):
+                                continue
+                            if keep_resolved is not None and item.resolve(strict=False) == keep_resolved:
+                                continue
+                            try:
+                                item.unlink(missing_ok=True)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
                 if sys.platform in {"win32", "darwin"}:
                     try:
                         install_startup(url=state_data["url"], port=self.port)
@@ -2336,20 +2385,28 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
             if not video_path or cv2 is None:
                 return
             try:
-                cap = cv2.VideoCapture(video_path)
+                cap = _open_video_capture(video_path)
                 if cap.isOpened():
                     self._video_fps = max(10.0, min(60.0, float(cap.get(cv2.CAP_PROP_FPS) or 30.0)))
                     self._cap = cap
                     self._current_video_path = video_path
-                    self._read_next_video_frame(scrim_opacity=float(engine.active_preset.get("scrimOpacity", 0.0)))
+                    self._video_accum = 0.0
+                    self._read_next_video_frame(
+                        scrim_opacity=float(engine.active_preset.get("scrimOpacity", 0.0)),
+                        skip_frames=0,
+                    )
                 else:
                     cap.release()
             except Exception:
                 self._cap = None
 
-        def _read_next_video_frame(self, scrim_opacity: float = 0.0) -> None:
+        def _read_next_video_frame(self, scrim_opacity: float = 0.0, skip_frames: int = 0) -> None:
             if self._cap is None or cv2 is None:
                 return
+            for _ in range(max(0, min(skip_frames, 8))):
+                if not self._cap.grab():
+                    self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    break
             ok, frame = self._cap.read()
             if not ok:
                 self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
@@ -2361,7 +2418,7 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
                 scale = min(1280.0 / max(fw, 1), 720.0 / max(fh, 1))
                 nw = max(64, int(round(fw * scale)))
                 nh = max(64, int(round(fh * scale)))
-                frame = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+                frame = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_LINEAR)
             scrim = _clamp_float(scrim_opacity, 0.0, 0.85, 0.0)
             if scrim > 0.005:
                 if np is not None:
@@ -2489,10 +2546,15 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
             if self._cap is not None:
                 self._video_accum += step_dt
                 vid_cap = 15.0 if snap["on_battery"] else 24.0
-                interval = max(1.0 / max(10.0, self._video_fps), 1.0 / vid_cap)
+                src_interval = 1.0 / max(10.0, self._video_fps)
+                interval = max(src_interval, 1.0 / vid_cap)
                 if self._video_accum >= interval or self._current_bgra is None:
-                    self._video_accum %= interval
-                    self._read_next_video_frame(scrim_opacity=float(preset.get("scrimOpacity", 0.0)))
+                    advance = max(1, int(self._video_accum / src_interval)) if self._current_bgra is not None else 1
+                    self._video_accum = max(0.0, self._video_accum - advance * src_interval)
+                    self._read_next_video_frame(
+                        scrim_opacity=float(preset.get("scrimOpacity", 0.0)),
+                        skip_frames=advance - 1,
+                    )
             elif self._gpu.ready:
                 rendered = self._gpu.render_frame(preset, self._phase, self._smooth_mx, self._smooth_my)
                 if rendered is not None:

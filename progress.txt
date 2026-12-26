@@ -102,3 +102,12 @@
 - Removed loopWindow prop, timeupdate clamping, and MSE thumbnail strip from StudioCanvas.tsx, LoopOptimizerPanel.tsx, and App.tsx.
 - Uploaded .mp4/.webm videos now load instantly via URL.createObjectURL(file) and play straight from start to finish ("Full Video" HUD pill).
 - When desktop app is connected, uploading a video immediately calls keepVideoWallpaper(file, nextParams) to apply it live on Desktop & Lock Screen.
+
+[2026-12-26] Stage 13 — Fixed Frozen App Video Playback (Root Cause: Excluded unittest/pydoc Broke numpy & cv2):
+- Diagnosed user's desktop showing solar-amber shader after uploading 4K MP4 (kept_f57ea4915e1e.mp4, 4096x2304):
+  * Running LumenWall.exe only had 5 DLLs loaded (python311, python3, multiarray, openblas, multiarray_tests) — cv2.pyd and opencv_videoio_ffmpeg4130_64.dll were NEVER loaded!
+  * Repro from unpacked _MEIPASS showed ModuleNotFoundError: No module named 'numpy.core.multiarray' caused by excluding unittest/pydoc in PyInstaller.
+  * 8 duplicate 66 MB kept_*.mp4 files (530 MB) had accumulated because engine.keep() did not prune old videos.
+- Removed unittest and pydoc from EXCLUDES in desktop/build_exe.py and .github/workflows/build-macos-dmg.yml.
+- Hardened desktop/lumenwall_engine.py: _open_video_capture (CAP_FFMPEG + fallback), cv2_ready in /api/status, fail-loud video decode validation, INTER_LINEAR + cap.grab() frame-skipping for 1.0x speed, and pruning superseded kept_*/active_* files in keep().
+- Rebuilt LumenWall.exe (93.30 MB) & verified on user's real 4K MP4 (kept_f57ea4915e1e.mp4): cv2_ready=true, cv2.pyd + opencv_videoio_ffmpeg4130_64.dll loaded, attached=true (progman_behind_defview), os_wallpaper_synced=true, lockscreen_synced=true, OS PNG visually confirmed (1600x900 MEAN_RGB=(130.1,130.1,119.7)), 7 duplicate 66 MB MP4s pruned to 1 file (463 MB reclaimed).

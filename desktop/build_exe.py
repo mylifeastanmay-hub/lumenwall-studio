@@ -30,8 +30,6 @@ EXCLUDES = [
     "pandas",
     "IPython",
     "pytest",
-    "unittest",
-    "pydoc",
 ]
 
 

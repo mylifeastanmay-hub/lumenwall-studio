@@ -91,3 +91,9 @@
 ## Stage 12: Direct Full-Video Wallpaper Selection (No Loop Slicing)
 - [x] Remove MSE loop-window analysis, thumbnail strip, and `timeupdate` clamping from `LoopOptimizerPanel.tsx`, `StudioCanvas.tsx`, and `App.tsx`
 - [x] Select uploaded `.mp4`/`.webm` straight from start to finish (0ms `URL.createObjectURL`), and auto-apply via `keepVideoWallpaper` immediately when the desktop app is connected
+
+## Stage 13: Fix Frozen EXE/DMG `numpy`/`cv2` Video Decoder & Duplicate Video Pruning
+- [x] Remove `unittest` and `pydoc` from PyInstaller exclusions in `desktop/build_exe.py` and `.github/workflows/build-macos-dmg.yml` (fixing `ModuleNotFoundError: No module named 'numpy.core.multiarray'` that silently broke `cv2` inside the frozen app)
+- [x] Add `_open_video_capture()` (FFMPEG-first + fallback), `_is_cv2_ready()` exposed as `cv2_ready` in `/api/status`, fail-loud decode validation in `_apply_locked()`, `INTER_LINEAR` fast downscale + `cap.grab()` real-time 1.0× speed frame-skipping, and superseded `kept_*`/`active_*` video pruning in `engine.keep()`
+- [x] Verify rebuilt `LumenWall.exe` loads `cv2.pyd` + `opencv_videoio_ffmpeg4130_64.dll`, decodes the user's real 4K MP4 (`kept_f57ea4915e1e.mp4`), prunes duplicate videos to 1 file, and renders the actual video frame to Desktop & Lock Screen
+- [x] Republish fixed `LumenWall.exe` and `LumenWall.dmg` to GitHub Release `v4.0.0`
