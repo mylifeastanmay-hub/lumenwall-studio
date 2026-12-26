@@ -43,13 +43,17 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Optional
 
-VERSION = "3.0.0"
+VERSION = "4.0.0"
 DEFAULT_BRIDGE_HOST = "127.0.0.1"
 DEFAULT_BRIDGE_PORT = 47890
 DEFAULT_WALLPAPER_URL = "https://lumenwall-studio.vercel.app/?wallpaper=1&shader=obsidian-prism"
 MAX_BODY_BYTES = 65_536
 MAX_VIDEO_UPLOAD_BYTES = 80 * 1024 * 1024  # 80 MB
 MAX_URL_LENGTH = 2048
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+SW_HIDE = 0
+SW_SHOWNA = 8
+CREATE_NO_WINDOW = 0x08000000
 
 ALLOWED_VIDEO_EXTENSIONS = frozenset({".mp4", ".webm", ".mkv", ".mov", ".m4v"})
 ALLOWED_SHADERS = frozenset(
@@ -151,6 +155,62 @@ def default_os_wallpaper_path() -> Path:
 
 def default_backup_manifest_path() -> Path:
     return default_storage_dir() / "original_wallpaper.json"
+
+
+def default_state_path() -> Path:
+    return default_storage_dir() / "state.json"
+
+
+def set_low_process_priority() -> bool:
+    """Lower process scheduling priority so LumenWall never competes with user apps."""
+    if sys.platform != "win32":
+        return False
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.SetPriorityClass.restype = wintypes.BOOL
+        return bool(k32.SetPriorityClass(k32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS))
+    except Exception:
+        return False
+
+
+def save_kept_state(state: dict[str, Any], state_path: Optional[Path] = None) -> Path:
+    dest = state_path or default_state_path()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "kept": bool(state.get("kept", True)),
+        "url": state.get("url"),
+        "video": state.get("video"),
+        "preset": state.get("preset") or default_preset(),
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    dest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return dest
+
+
+def load_kept_state(state_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
+    src = state_path or default_state_path()
+    if not src.is_file():
+        return None
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not data.get("kept"):
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def clear_kept_state(state_path: Optional[Path] = None) -> bool:
+    src = state_path or default_state_path()
+    try:
+        if src.is_file():
+            src.unlink(missing_ok=True)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -320,7 +380,7 @@ def is_allowed_cors_origin(origin: Optional[str]) -> bool:
     return (
         host in {"localhost", "127.0.0.1"}
         or host == "lumenwall-studio.vercel.app"
-        or host.endswith(".vercel.app")
+        or (host.startswith("lumenwall-studio-") and host.endswith(".vercel.app"))
     )
 
 
@@ -353,6 +413,23 @@ def get_current_os_wallpaper() -> Optional[str]:
         return None
 
 
+def _is_owned_generated_wallpaper(candidate: str, lw_wall: Path) -> bool:
+    try:
+        cand = Path(candidate).resolve(strict=False)
+        lw_res = lw_wall.resolve(strict=False)
+        if cand == lw_res:
+            return True
+        if (
+            cand.parent == lw_res.parent
+            and cand.name.startswith("os_wallpaper")
+            and cand.suffix.lower() == ".png"
+        ):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def backup_original_wallpaper(
     current_path: Optional[str] = None,
     manifest_path: Optional[Path] = None,
@@ -360,41 +437,31 @@ def backup_original_wallpaper(
 ) -> Optional[str]:
     """
     Persist the user's original OS wallpaper ONCE so LumenWall never overwrites
-    the backup with its own generated os_wallpaper.png.
+    the backup with its own generated os_wallpaper*.png or clobbers other manifest fields.
     """
     manifest = manifest_path or default_backup_manifest_path()
     lw_wall = (lumenwall_wallpaper_path or default_os_wallpaper_path()).resolve(strict=False)
 
+    data: dict[str, Any] = {}
     if manifest.is_file():
         try:
-            existing = json.loads(manifest.read_text(encoding="utf-8"))
-            saved = existing.get("original_wallpaper")
-            if isinstance(saved, str) and saved:
-                return saved
+            loaded = json.loads(manifest.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
         except Exception:
-            pass
+            data = {}
+    saved = data.get("original_wallpaper")
+    if isinstance(saved, str) and saved and not _is_owned_generated_wallpaper(saved, lw_wall):
+        return saved
 
     detected = current_path if current_path is not None else get_current_os_wallpaper()
-    if not detected:
+    if not detected or _is_owned_generated_wallpaper(detected, lw_wall):
         return None
-    try:
-        det_resolved = Path(detected).resolve(strict=False)
-        if det_resolved == lw_wall:
-            return None
-    except Exception:
-        pass
 
+    data["original_wallpaper"] = str(detected)
+    data.setdefault("backed_up_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(
-        json.dumps(
-            {
-                "original_wallpaper": str(detected),
-                "backed_up_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return str(detected)
 
 
@@ -416,30 +483,33 @@ def render_keyframe_png(
     h = max(64, int(height))
 
     # 1. Local video first-frame extraction
-    if video_path is not None and importlib.util.find_spec("cv2") is not None:
-        import cv2  # type: ignore
-
-        cap = cv2.VideoCapture(str(video_path))
+    if video_path is not None:
         try:
-            if cap.isOpened():
-                ok, frame = cap.read()
-                if ok and frame is not None:
-                    fh, fw = frame.shape[:2]
-                    scale = max(w / max(fw, 1), h / max(fh, 1))
-                    nw, nh = max(w, int(round(fw * scale))), max(h, int(round(fh * scale)))
-                    resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
-                    ox = (nw - w) // 2
-                    oy = (nh - h) // 2
-                    cropped = resized[oy : oy + h, ox : ox + w]
-                    scrim = float(preset.get("scrimOpacity", 0.0))
-                    if scrim > 0:
-                        overlay = cropped.copy()
-                        overlay[:, :] = (15, 9, 7)  # BGR for #07090F
-                        cropped = cv2.addWeighted(overlay, scrim, cropped, 1.0 - scrim, 0)
-                    cv2.imwrite(str(dest), cropped)
-                    return dest
-        finally:
-            cap.release()
+            import cv2  # type: ignore
+
+            cap = cv2.VideoCapture(str(video_path))
+            try:
+                if cap.isOpened():
+                    ok, frame = cap.read()
+                    if ok and frame is not None:
+                        fh, fw = frame.shape[:2]
+                        scale = max(w / max(fw, 1), h / max(fh, 1))
+                        nw, nh = max(w, int(round(fw * scale))), max(h, int(round(fh * scale)))
+                        resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+                        ox = (nw - w) // 2
+                        oy = (nh - h) // 2
+                        cropped = resized[oy : oy + h, ox : ox + w]
+                        scrim = float(preset.get("scrimOpacity", 0.0))
+                        if scrim > 0:
+                            overlay = cropped.copy()
+                            overlay[:, :] = (15, 9, 7)  # BGR for #07090F
+                            cropped = cv2.addWeighted(overlay, scrim, cropped, 1.0 - scrim, 0)
+                        if cv2.imwrite(str(dest), cropped):
+                            return dest
+            finally:
+                cap.release()
+        except Exception:
+            pass
 
     # 2. Procedural glassmorphism shader keyframe via PIL/NumPy (fast, headless-safe)
     from PIL import Image  # type: ignore
@@ -549,6 +619,121 @@ def restore_original_wallpaper(manifest_path: Optional[Path] = None) -> tuple[bo
 
 
 # ---------------------------------------------------------------------------
+# Layer 1B: Windows Lock Screen Sync (Visible on Power-On Before Password)
+# ---------------------------------------------------------------------------
+
+def get_current_lockscreen_image() -> Optional[str]:
+    if sys.platform != "win32":
+        return None
+    ps_script = (
+        "[Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType=WindowsRuntime] | Out-Null; "
+        "$p = [Windows.System.UserProfile.LockScreen]::OriginalImageFile.LocalPath; "
+        "if ($p) { Write-Output $p }"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        if proc.returncode == 0:
+            val = proc.stdout.strip().splitlines()
+            if val and val[-1].strip():
+                return val[-1].strip()
+    except Exception:
+        pass
+    return None
+
+
+def backup_original_lockscreen(
+    current_path: Optional[str] = None,
+    manifest_path: Optional[Path] = None,
+    lumenwall_wallpaper_path: Optional[Path] = None,
+) -> Optional[str]:
+    """Persist the user's original Windows Lock Screen image ONCE inside original_wallpaper.json."""
+    manifest = manifest_path or default_backup_manifest_path()
+    lw_wall = (lumenwall_wallpaper_path or default_os_wallpaper_path()).resolve(strict=False)
+
+    data: dict[str, Any] = {}
+    if manifest.is_file():
+        try:
+            loaded = json.loads(manifest.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+    saved = data.get("original_lockscreen")
+    if isinstance(saved, str) and saved and not _is_owned_generated_wallpaper(saved, lw_wall):
+        return saved
+
+    detected = current_path if current_path is not None else get_current_lockscreen_image()
+    if not detected or _is_owned_generated_wallpaper(detected, lw_wall):
+        return None
+
+    data["original_lockscreen"] = str(detected)
+    data.setdefault("backed_up_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return str(detected)
+
+
+def set_os_lockscreen_wallpaper(image_path: Path) -> bool:
+    """Set the Windows Lock Screen image via non-admin WinRT API (visible immediately at boot)."""
+    if sys.platform != "win32":
+        return False
+    target = str(image_path.resolve(strict=False))
+    if not Path(target).is_file():
+        return False
+    ps_script = (
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+        "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | "
+        "Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and "
+        "$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; "
+        "$asTaskAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | "
+        "Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and "
+        "$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' })[0]; "
+        "function AwaitOp($op, $t) { $m = $asTaskGeneric.MakeGenericMethod($t); "
+        "$task = $m.Invoke($null, @($op)); $task.Wait(8000) | Out-Null; $task.Result }; "
+        "function AwaitAct($act) { $task = $asTaskAction.Invoke($null, @($act)); $task.Wait(8000) | Out-Null }; "
+        "[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null; "
+        "[Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType=WindowsRuntime] | Out-Null; "
+        "$file = AwaitOp ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:LUMENWALL_LOCK_IMG)) ([Windows.Storage.StorageFile]); "
+        "AwaitAct ([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($file))"
+    )
+    env = os.environ.copy()
+    env["LUMENWALL_LOCK_IMG"] = target
+    try:
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=12,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def restore_original_lockscreen(manifest_path: Optional[Path] = None) -> tuple[bool, Optional[str]]:
+    manifest = manifest_path or default_backup_manifest_path()
+    if not manifest.is_file():
+        return False, None
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        original = data.get("original_lockscreen")
+    except Exception:
+        return False, None
+    if not isinstance(original, str) or not original or not Path(original).is_file():
+        return False, None
+    ok = set_os_lockscreen_wallpaper(Path(original))
+    return ok, original
+
+
+# ---------------------------------------------------------------------------
 # Player HTML Generation (Fallback Edge Backend, XSS-Safe)
 # ---------------------------------------------------------------------------
 
@@ -613,9 +798,12 @@ def should_pause_for_power(
     battery_percent: int,
     pause_on_battery: bool = True,
     low_battery_threshold: int = 20,
+    battery_saver: bool = False,
 ) -> tuple[bool, Optional[str]]:
     if not pause_on_battery or battery_flag == 128:
         return False, None
+    if battery_saver:
+        return True, "battery_saver"
     if ac_line_status == 0 and (battery_percent <= low_battery_threshold or battery_percent == 255):
         return True, "battery_power"
     return False, None
@@ -645,9 +833,12 @@ def should_pause_for_foreground(
     is_desktop_shell: bool = False,
     is_own_window: bool = False,
     pause_on_fullscreen: bool = True,
+    is_maximized: bool = False,
 ) -> tuple[bool, Optional[str]]:
     if not pause_on_fullscreen or is_desktop_shell or is_own_window:
         return False, None
+    if is_maximized:
+        return True, "window_covered"
     if is_rect_fullscreen(rect, screen_w, screen_h):
         return True, "fullscreen_app"
     return False, None
@@ -881,15 +1072,27 @@ def build_startup_command(
     return " ".join(parts)
 
 
-def install_startup(url: Optional[str] = None, video: Optional[Path] = None, port: int = DEFAULT_BRIDGE_PORT) -> str:
+def install_startup(
+    url: Optional[str] = None,
+    video: Optional[Path] = None,
+    port: int = DEFAULT_BRIDGE_PORT,
+    exe_override: Optional[Path] = None,
+) -> str:
     if sys.platform != "win32":
         raise RuntimeError("Startup registry persistence is Windows-only.")
     import winreg
 
-    exe_path = Path(sys.executable)
-    pythonw = exe_path.with_name("pythonw.exe")
-    runner = str(pythonw if pythonw.is_file() else exe_path)
-    cmd = build_startup_command(runner, Path(__file__), url=url, video=video, port=port)
+    if exe_override is not None:
+        exe_resolved = str(Path(exe_override).resolve(strict=False))
+        cmd = f'"{exe_resolved}" --background --port {int(port)}'
+    elif getattr(sys, "frozen", False):
+        exe_resolved = str(Path(sys.executable).resolve(strict=False))
+        cmd = f'"{exe_resolved}" --background --port {int(port)}'
+    else:
+        exe_path = Path(sys.executable)
+        pythonw = exe_path.with_name("pythonw.exe")
+        runner = str(pythonw if pythonw.is_file() else exe_path)
+        cmd = build_startup_command(runner, Path(__file__), url=url, video=video, port=port)
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE) as key:
         winreg.SetValueEx(key, RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)
     return cmd
@@ -912,33 +1115,46 @@ def uninstall_startup() -> bool:
 # Win32 Sensors
 # ---------------------------------------------------------------------------
 
-def _get_win32_power_status() -> tuple[int, int, int]:
+def _get_win32_power_status() -> tuple[int, int, int, bool]:
     if sys.platform != "win32":
-        return 1, 128, 100
+        return 1, 128, 100, False
     status = SYSTEM_POWER_STATUS()
     if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
-        return int(status.ACLineStatus), int(status.BatteryFlag), int(status.BatteryLifePercent)
-    return 255, 255, 255
+        return (
+            int(status.ACLineStatus),
+            int(status.BatteryFlag),
+            int(status.BatteryLifePercent),
+            bool(status.SystemStatusFlag == 1),
+        )
+    return 255, 255, 255, False
 
 
-def _get_foreground_state(own_hwnd: Optional[int]) -> tuple[tuple[int, int, int, int], int, int, bool, bool]:
+def _get_foreground_state(own_hwnd: Optional[int]) -> tuple[tuple[int, int, int, int], int, int, bool, bool, bool]:
     if sys.platform != "win32":
-        return (0, 0, 0, 0), 1920, 1080, True, False
+        return (0, 0, 0, 0), 1920, 1080, True, False, False
     u32 = ctypes.windll.user32
     hwnd = u32.GetForegroundWindow()
     screen_w = int(u32.GetSystemMetrics(0))
     screen_h = int(u32.GetSystemMetrics(1))
     if not hwnd:
-        return (0, 0, 0, 0), screen_w, screen_h, True, False
+        return (0, 0, 0, 0), screen_w, screen_h, True, False, False
     if own_hwnd and hwnd == own_hwnd:
-        return (0, 0, 0, 0), screen_w, screen_h, False, True
+        return (0, 0, 0, 0), screen_w, screen_h, False, True, False
     class_buf = ctypes.create_unicode_buffer(256)
     u32.GetClassNameW(hwnd, class_buf, 256)
-    is_shell = class_buf.value in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+    is_shell = class_buf.value in {
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "Windows.UI.Core.CoreWindow",
+    }
+    is_max = bool(u32.IsZoomed(hwnd)) if not is_shell else False
     rect = wintypes.RECT()
     if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
-        return (0, 0, 0, 0), screen_w, screen_h, is_shell, False
-    return (rect.left, rect.top, rect.right, rect.bottom), screen_w, screen_h, is_shell, False
+        return (0, 0, 0, 0), screen_w, screen_h, is_shell, False, is_max
+    return (rect.left, rect.top, rect.right, rect.bottom), screen_w, screen_h, is_shell, False, is_max
 
 
 def _get_normalized_cursor() -> tuple[float, float]:
@@ -1007,6 +1223,7 @@ class LumenWallEngine:
             self.backend = backend
 
         self._lock = threading.Lock()
+        self._op_lock = threading.RLock()
         self.active_url: Optional[str] = None
         self.active_video: Optional[str] = None
         self.active_preset: dict[str, Any] = default_preset()
@@ -1015,10 +1232,16 @@ class LumenWallEngine:
         self.pause_reason: Optional[str] = None
         self.manual_pause = False
         self.battery_mode = False
+        self.on_battery = False
         self.attached = False
         self.attach_mode: Optional[str] = None
         self.os_wallpaper_synced = False
         self.os_wallpaper_path: Optional[str] = None
+        self.lockscreen_synced = False
+        self.kept = False
+        self.deleted = False
+        self.inactive = False
+        self.port = DEFAULT_BRIDGE_PORT
         self.stopped = False
         self._process: Optional[subprocess.Popen[bytes]] = None
         self._child_hwnd: Optional[int] = None
@@ -1040,6 +1263,9 @@ class LumenWallEngine:
                 "active_video": self.active_video,
                 "preset": dict(self.active_preset),
                 "paused": self.paused,
+                "on_battery": self.on_battery,
+                "deleted": self.deleted,
+                "inactive": self.inactive,
                 "stopped": self.stopped,
                 "host_info": dict(self._host_info) if self._host_info else None,
             }
@@ -1060,11 +1286,15 @@ class LumenWallEngine:
                 "attach_mode": self.attach_mode if attached else None,
                 "os_wallpaper_synced": self.os_wallpaper_synced,
                 "os_wallpaper_path": self.os_wallpaper_path,
+                "lockscreen_synced": self.lockscreen_synced,
+                "kept": self.kept,
+                "deleted": self.deleted,
                 "running": running,
                 "paused": self.paused,
                 "pause_reason": self.pause_reason,
                 "manual_pause": self.manual_pause,
                 "battery_mode": self.battery_mode,
+                "on_battery": self.on_battery,
                 "active_url": self.active_url,
                 "active_video": self.active_video,
                 "preset": dict(self.active_preset),
@@ -1074,19 +1304,48 @@ class LumenWallEngine:
     def _sync_os_wallpaper(self, preset: dict[str, Any], video_path: Optional[Path]) -> None:
         if not self.enable_desktop_attach or sys.platform != "win32":
             return
+        prev_wp = self.os_wallpaper_path
         try:
             backup_original_wallpaper()
+            backup_original_lockscreen()
             _vx, _vy, vw, vh = get_virtual_screen_bounds()
-            out_png = render_keyframe_png(preset, video_path=video_path, width=vw, height=vh)
+            # Use a fresh rotating filename so Windows Desktop & Lock Screen reload immediately without file-lock collisions
+            out_png = default_storage_dir() / f"os_wallpaper_{uuid.uuid4().hex[:8]}.png"
+            render_keyframe_png(preset, video_path=video_path, output_path=out_png, width=vw, height=vh)
             ok = set_os_static_wallpaper(out_png)
+            ls_ok = set_os_lockscreen_wallpaper(out_png) if ok else False
             with self._lock:
                 self.os_wallpaper_synced = ok
                 self.os_wallpaper_path = str(out_png) if ok else None
+                self.lockscreen_synced = ls_ok
+            # Clean up previous rotating PNG safely (ignore if Explorer/LockScreen still holds a handle)
+            if ok and prev_wp:
+                try:
+                    prev_p = Path(prev_wp).resolve(strict=False)
+                    if (
+                        prev_p != out_png.resolve(strict=False)
+                        and prev_p.parent == default_storage_dir().resolve(strict=False)
+                        and prev_p.name.startswith("os_wallpaper")
+                        and prev_p.suffix.lower() == ".png"
+                    ):
+                        prev_p.unlink(missing_ok=True)
+                except Exception:
+                    pass
         except Exception:
             with self._lock:
                 self.os_wallpaper_synced = False
+                self.lockscreen_synced = False
 
     def apply(
+        self,
+        url: Optional[str] = None,
+        video_path: Optional[str] = None,
+        preset: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        with self._op_lock:
+            return self._apply_locked(url=url, video_path=video_path, preset=preset)
+
+    def _apply_locked(
         self,
         url: Optional[str] = None,
         video_path: Optional[str] = None,
@@ -1129,9 +1388,11 @@ class LumenWallEngine:
             self.manual_pause = False
             self.paused = False
             self.pause_reason = None
+            self.deleted = False
+            self.inactive = False
             self.stopped = False
 
-        # Layer 1: Literally replace Windows' own static OS wallpaper!
+        # Layer 1: Literally replace Windows' own static OS wallpaper & Lock Screen!
         self._sync_os_wallpaper(validated_preset, validated_video)
 
         if self.backend == "edge" and self.enable_desktop_attach and sys.platform == "win32":
@@ -1139,14 +1400,122 @@ class LumenWallEngine:
 
         return self.get_status()
 
+    def set_inactive(self) -> None:
+        with self._lock:
+            self.inactive = True
+            self.paused = True
+            self.pause_reason = "idle"
+
+    def keep(
+        self,
+        url: Optional[str] = None,
+        video_path: Optional[str] = None,
+        preset: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """Apply wallpaper, persist state.json, sync Desktop + Lock Screen, and enable auto-start on boot."""
+        with self._op_lock:
+            if url or video_path:
+                self._apply_locked(url=url, video_path=video_path, preset=preset)
+            else:
+                with self._lock:
+                    cur_url = self.active_url
+                    cur_vid = self.active_video
+                    cur_preset = dict(preset or self.active_preset)
+                if cur_vid and Path(cur_vid).is_file():
+                    self._apply_locked(video_path=cur_vid, preset=cur_preset)
+                else:
+                    self._apply_locked(url=cur_url or DEFAULT_WALLPAPER_URL, preset=cur_preset)
+
+            with self._lock:
+                self.kept = True
+                self.deleted = False
+                self.inactive = False
+                self.paused = False
+                self.manual_pause = False
+                self.pause_reason = None
+                state_data = {
+                    "kept": True,
+                    "url": self.active_url,
+                    "video": self.active_video,
+                    "preset": dict(self.active_preset),
+                }
+
+            if self.enable_desktop_attach:
+                save_kept_state(state_data)
+                if sys.platform == "win32":
+                    try:
+                        install_startup(url=state_data["url"], port=self.port)
+                    except Exception:
+                        pass
+            return self.get_status()
+
+    def delete_wallpaper(self) -> dict[str, Any]:
+        """Delete active wallpaper, restore original Desktop & Lock Screen, remove startup & free disk/CPU."""
+        with self._op_lock:
+            self._terminate_process()
+            with self._lock:
+                self.kept = False
+                self.deleted = True
+                self.inactive = False
+                self.paused = True
+                self.manual_pause = True
+                self.pause_reason = "deleted"
+                self.active_video = None
+                self.generation += 1
+
+            ok_wp = False
+            ok_ls = False
+            restored_wp: Optional[str] = None
+            restored_ls: Optional[str] = None
+            if self.enable_desktop_attach and sys.platform == "win32":
+                ok_wp, restored_wp = restore_original_wallpaper()
+                ok_ls, restored_ls = restore_original_lockscreen()
+                try:
+                    uninstall_startup()
+                except Exception:
+                    pass
+                clear_kept_state()
+                if ok_wp and ok_ls:
+                    try:
+                        store_dir = default_storage_dir()
+                        if store_dir.is_dir():
+                            for item in store_dir.glob("os_wallpaper*.png"):
+                                try:
+                                    item.unlink(missing_ok=True)
+                                except Exception:
+                                    pass
+                    except Exception:
+                        pass
+                try:
+                    vid_dir = default_video_storage_dir()
+                    if vid_dir.is_dir():
+                        for item in vid_dir.iterdir():
+                            if item.is_file():
+                                item.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                with self._lock:
+                    self.os_wallpaper_synced = not ok_wp and self.os_wallpaper_synced
+                    self.os_wallpaper_path = restored_wp if ok_wp else self.os_wallpaper_path
+                    self.lockscreen_synced = not ok_ls and self.lockscreen_synced
+
+            status = self.get_status()
+            status["restored_wallpaper"] = restored_wp if ok_wp else None
+            status["restored_lockscreen"] = restored_ls if ok_ls else None
+            status["wallpaper_restored"] = ok_wp
+            status["lockscreen_restored"] = ok_ls
+            return status
+
     def restore_wallpaper(self) -> dict[str, Any]:
         if self.enable_desktop_attach and sys.platform == "win32":
             ok, orig = restore_original_wallpaper()
+            _ls_ok, orig_ls = restore_original_lockscreen()
             with self._lock:
                 self.os_wallpaper_synced = False
                 self.os_wallpaper_path = orig if ok else None
-            return {"ok": ok, "restored_wallpaper": orig}
-        return {"ok": False, "restored_wallpaper": None}
+                self.lockscreen_synced = False
+            return {"ok": ok, "restored_wallpaper": orig, "restored_lockscreen": orig_ls}
+        return {"ok": False, "restored_wallpaper": None, "restored_lockscreen": None}
 
     def _launch_edge_fallback(
         self,
@@ -1242,19 +1611,36 @@ class LumenWallEngine:
 
         def _loop() -> None:
             while not self._stop_event.is_set():
-                ac, bflag, bpct = _get_win32_power_status()
+                ac, bflag, bpct, bsaver = _get_win32_power_status()
                 bat_pause, bat_reason = should_pause_for_power(
-                    ac, bflag, bpct, pause_on_battery=self.pause_on_battery
+                    ac,
+                    bflag,
+                    bpct,
+                    pause_on_battery=self.pause_on_battery,
+                    battery_saver=bsaver,
                 )
-                rect, sw, sh, is_shell, is_own = _get_foreground_state(self._child_hwnd)
+                rect, sw, sh, is_shell, is_own, is_max = _get_foreground_state(self._child_hwnd)
                 fs_pause, fs_reason = should_pause_for_foreground(
-                    rect, sw, sh, is_shell, is_own, pause_on_fullscreen=self.pause_on_fullscreen
+                    rect,
+                    sw,
+                    sh,
+                    is_shell,
+                    is_own,
+                    pause_on_fullscreen=self.pause_on_fullscreen,
+                    is_maximized=is_max,
                 )
                 with self._lock:
                     self.battery_mode = bat_pause
+                    self.on_battery = (ac == 0 and bflag != 128)
                     if self.stopped:
                         self.paused = True
                         self.pause_reason = "stopped"
+                    elif self.deleted:
+                        self.paused = True
+                        self.pause_reason = "deleted"
+                    elif self.inactive:
+                        self.paused = True
+                        self.pause_reason = "idle"
                     elif self.manual_pause:
                         self.paused = True
                         self.pause_reason = "manual"
@@ -1769,21 +2155,23 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
             self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
             self.setGeometry(0, 0, vw, vh)
 
-            # Render offscreen at 16:9 balanced resolution for crisp 30fps with low laptop GPU usage
-            fbo_w = min(960, max(640, vw // 2))
+            # Ultra-low-load Eco FBO: 640x360 frosted glassmorphism upscales crisply while slashing GPU/RAM ~75%
+            fbo_w = 640
             fbo_h = max(360, int(round(fbo_w * vh / max(vw, 1))))
             self._gpu = OffscreenShaderRenderer(fbo_w, fbo_h)
             self._current_image: Optional[QImage] = None
             self._current_bgra: Optional[tuple[bytes, int, int, bool]] = None
             self._phase = 0.0
             self._last_tick = time.monotonic()
+            self._render_accum = 0.0
             self._watchdog_accum = 0.0
             self._smooth_mx = 0.0
             self._smooth_my = 0.0
             self._last_gen = -1
+            self._canvas_hidden = False
             self._current_video_path: Optional[str] = None
             self._cap: Any = None
-            self._video_fps = 30.0
+            self._video_fps = 24.0
             self._video_accum = 0.0
             self._hwnd: Optional[int] = None
             self._host_info: Optional[dict[str, Any]] = None
@@ -1791,7 +2179,7 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
 
             self._timer = QTimer(self)
             self._timer.timeout.connect(self._on_tick)
-            self._timer.start(33)  # smooth 30fps glassmorphism with low battery impact
+            self._timer.start(42)  # Eco ~24fps AC / throttled to ~15fps battery
 
         def _release_video(self) -> None:
             old_path = self._current_video_path
@@ -1806,6 +2194,7 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
                 try:
                     p = Path(old_path).resolve(strict=False)
                     storage = default_video_storage_dir().resolve(strict=False)
+                    # Only clean up disposable active_* files; never delete durable kept_* videos
                     if p.parent == storage and p.name.startswith("active_") and p.is_file():
                         p.unlink(missing_ok=True)
                 except Exception:
@@ -1838,6 +2227,12 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
                 ok, frame = self._cap.read()
             if not ok or frame is None:
                 return
+            fh, fw = frame.shape[:2]
+            if fw > 1280 or fh > 720:
+                scale = min(1280.0 / max(fw, 1), 720.0 / max(fh, 1))
+                nw = max(64, int(round(fw * scale)))
+                nh = max(64, int(round(fh * scale)))
+                frame = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
             scrim = _clamp_float(scrim_opacity, 0.0, 0.85, 0.0)
             if scrim > 0.005:
                 if np is not None:
@@ -1907,6 +2302,31 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
                 self.shutdown_surface()
                 return
 
+            if snap["deleted"] or snap["inactive"]:
+                if not self._canvas_hidden:
+                    self._canvas_hidden = True
+                    if snap["deleted"]:
+                        self._release_video()
+                    self._current_bgra = None
+                    if self._use_native_canvas and self._hwnd and sys.platform == "win32":
+                        u32 = ctypes.windll.user32
+                        u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+                        u32.ShowWindow(wintypes.HWND(self._hwnd), SW_HIDE)
+                        repaint_desktop_shell()
+                    else:
+                        self.hide()
+                return
+            elif self._canvas_hidden:
+                self._canvas_hidden = False
+                if self._use_native_canvas and self._hwnd and sys.platform == "win32":
+                    u32 = ctypes.windll.user32
+                    u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+                    u32.ShowWindow(wintypes.HWND(self._hwnd), SW_SHOWNA)
+                    if snap["host_info"]:
+                        enforce_desktop_zorder(self._hwnd, snap["host_info"])
+                else:
+                    self.show()
+
             preset = snap["preset"]
             if snap["generation"] != self._last_gen:
                 self._last_gen = snap["generation"]
@@ -1921,17 +2341,26 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
             if snap["paused"] and self._current_bgra is not None:
                 return
 
+            # Adaptive Eco pacing: ~24fps on AC, ~15fps on battery
+            target_interval = 1.0 / (15.0 if snap["on_battery"] else 24.0)
+            self._render_accum += dt
+            if self._current_bgra is not None and self._render_accum < target_interval:
+                return
+            step_dt = self._render_accum if self._current_bgra is not None else dt
+            self._render_accum = 0.0
+
             period = max(4.0, float(preset.get("loopPeriod", 8)))
             speed = float(preset.get("refractionSpeed", 1.0))
-            self._phase = (self._phase + (dt * speed) / period) % 1.0
+            self._phase = (self._phase + (step_dt * speed) / period) % 1.0
 
             mx, my = _get_normalized_cursor()
-            self._smooth_mx += (mx - self._smooth_mx) * 0.10
-            self._smooth_my += (my - self._smooth_my) * 0.10
+            self._smooth_mx += (mx - self._smooth_mx) * 0.12
+            self._smooth_my += (my - self._smooth_my) * 0.12
 
             if self._cap is not None:
-                self._video_accum += dt
-                interval = 1.0 / max(10.0, self._video_fps)
+                self._video_accum += step_dt
+                vid_cap = 15.0 if snap["on_battery"] else 24.0
+                interval = max(1.0 / max(10.0, self._video_fps), 1.0 / vid_cap)
                 if self._video_accum >= interval or self._current_bgra is None:
                     self._video_accum %= interval
                     self._read_next_video_frame(scrim_opacity=float(preset.get("scrimOpacity", 0.0)))
@@ -2060,7 +2489,7 @@ def make_bridge_handler(
             elif self.path == "/api/health":
                 self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-LumenWall-Scrim")
 
         def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
             body = json.dumps(payload).encode("utf-8")
@@ -2077,7 +2506,8 @@ def make_bridge_handler(
             self.end_headers()
 
         def do_GET(self) -> None:
-            if self.path == "/api/health":
+            parsed_path = urllib.parse.urlparse(self.path).path
+            if parsed_path == "/api/health":
                 status = engine.get_status()
                 self._send_json(
                     200,
@@ -2089,6 +2519,9 @@ def make_bridge_handler(
                         "attached": status["attached"],
                         "attach_mode": status["attach_mode"],
                         "os_wallpaper_synced": status["os_wallpaper_synced"],
+                        "lockscreen_synced": status["lockscreen_synced"],
+                        "kept": status["kept"],
+                        "deleted": status["deleted"],
                         "paused": status["paused"],
                         "pause_reason": status["pause_reason"],
                         "battery_mode": status["battery_mode"],
@@ -2096,28 +2529,81 @@ def make_bridge_handler(
                     },
                 )
                 return
-            if self.path == "/api/status":
+            if parsed_path == "/api/status":
                 self._send_json(200, engine.get_status())
                 return
             self._send_json(404, {"ok": False, "error": "Not found"})
 
+        def _is_request_authorized(self) -> bool:
+            origin = self.headers.get("Origin")
+            sec_site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+            if origin and not is_allowed_cors_origin(origin):
+                return False
+            if sec_site in {"cross-site", "same-site"} and not is_allowed_cors_origin(origin):
+                return False
+            return True
+
         def do_POST(self) -> None:
-            if self.path == "/api/pause":
+            parsed = urllib.parse.urlparse(self.path)
+            parsed_path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+            if parsed_path in {"/api/delete", "/api/keep", "/api/apply", "/api/stop", "/api/upload-video"}:
+                if not self._is_request_authorized():
+                    self._send_json(403, {"ok": False, "error": "Unauthorized origin."})
+                    return
+            if parsed_path == "/api/pause":
                 self._send_json(200, engine.pause("manual"))
                 return
-            if self.path == "/api/resume":
+            if parsed_path == "/api/resume":
                 self._send_json(200, engine.resume())
                 return
-            if self.path == "/api/restore-wallpaper":
+            if parsed_path == "/api/restore-wallpaper":
                 self._send_json(200, engine.restore_wallpaper())
                 return
-            if self.path == "/api/stop":
+            if parsed_path == "/api/delete":
+                self._send_json(200, engine.delete_wallpaper())
+                return
+            if parsed_path == "/api/keep":
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                if int(self.headers.get("Content-Length", "0") or 0) > 0 and "application/json" not in ctype:
+                    self._send_json(415, {"ok": False, "error": "Content-Type must be application/json."})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self._send_json(400, {"ok": False, "error": "Invalid Content-Length header."})
+                    return
+                if length < 0 or length > MAX_BODY_BYTES:
+                    self._send_json(413, {"ok": False, "error": "Payload exceeds size limit."})
+                    return
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                try:
+                    data = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    self._send_json(400, {"ok": False, "error": "Malformed JSON payload."})
+                    return
+                if not isinstance(data, dict):
+                    self._send_json(400, {"ok": False, "error": "JSON body must be an object."})
+                    return
+                try:
+                    status = engine.keep(
+                        url=data.get("url"),
+                        video_path=data.get("video"),
+                        preset=data.get("preset"),
+                    )
+                    self._send_json(200, status)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+            if parsed_path == "/api/stop":
                 status = engine.stop()
                 self._send_json(200, status)
                 if on_shutdown is not None:
                     threading.Thread(target=on_shutdown, daemon=True).start()
                 return
-            if self.path == "/api/upload-video":
+            if parsed_path == "/api/upload-video":
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
@@ -2137,15 +2623,25 @@ def make_bridge_handler(
                     else default_video_storage_dir()
                 )
                 target_dir.mkdir(parents=True, exist_ok=True)
-                dest = target_dir / f"active_{uuid.uuid4().hex[:12]}{ext}"
+                keep_flag = qs.get("keep", ["0"])[0] in {"1", "true", "yes"}
+                prefix = "kept_" if keep_flag else "active_"
+                dest = target_dir / f"{prefix}{uuid.uuid4().hex[:12]}{ext}"
                 dest.write_bytes(data)
+                preset_override: Optional[dict[str, Any]] = None
+                scrim_hdr = self.headers.get("X-LumenWall-Scrim")
+                if scrim_hdr is not None:
+                    preset_override = dict(engine.active_preset)
+                    preset_override["scrimOpacity"] = _clamp_float(scrim_hdr, 0.0, 0.85, 0.22)
                 try:
-                    status = engine.apply(video_path=str(dest))
+                    if keep_flag:
+                        status = engine.keep(video_path=str(dest), preset=preset_override)
+                    else:
+                        status = engine.apply(video_path=str(dest), preset=preset_override)
                     self._send_json(200, status)
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": str(exc)})
                 return
-            if self.path == "/api/apply":
+            if parsed_path == "/api/apply":
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
@@ -2249,14 +2745,26 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"Registered startup command: {cmd}")
         return 0
 
+    set_low_process_priority()
     engine = LumenWallEngine(
         pause_on_battery=not args.no_battery_pause,
         pause_on_fullscreen=not args.no_fullscreen_pause,
         backend=args.backend,
     )
+    engine.port = int(args.port)
 
     if args.video or args.url:
         engine.apply(url=args.url, video_path=args.video)
+    else:
+        saved = load_kept_state()
+        if saved:
+            vid = saved.get("video")
+            url = saved.get("url")
+            preset = saved.get("preset")
+            if isinstance(vid, str) and Path(vid).is_file():
+                engine.keep(video_path=vid, preset=preset)
+            elif isinstance(url, str):
+                engine.keep(url=url, preset=preset)
 
     if engine.backend.startswith("native") and sys.platform == "win32":
         srv: Optional[ThreadingHTTPServer] = None

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import {
-  Activity,
+  CheckCircle2,
   Film,
   Image as ImageIcon,
   Loader2,
@@ -9,32 +9,44 @@ import {
   Upload,
 } from 'lucide-react';
 import type { FrameThumbnail, LoopWindowResult } from '../types/studio';
-import { analyzeVideoFile, cosineCrossfadeWeights } from '../lib/loopAnalyzer';
+import { analyzeVideoFile } from '../lib/loopAnalyzer';
 
 interface LoopOptimizerPanelProps {
-  onVideoLoaded: (videoUrl: string, result: LoopWindowResult, frames: FrameThumbnail[]) => void;
+  onVideoLoaded: (
+    videoUrl: string,
+    file: File,
+    result: LoopWindowResult,
+    frames: FrameThumbnail[]
+  ) => void;
   onPhotoLoaded: (img: HTMLImageElement, fileName: string) => void;
+  onKeepVideo?: () => void;
   onResetToShader: () => void;
   frames: FrameThumbnail[];
   loopWindow: LoopWindowResult | null;
+  activeVideoName: string | null;
   activePhotoName: string | null;
   sourceMode: 'shader' | 'video' | 'photo';
+  isConnected?: boolean;
+  isBusy?: boolean;
 }
 
 export function LoopOptimizerPanel({
   onVideoLoaded,
   onPhotoLoaded,
+  onKeepVideo,
   onResetToShader,
   frames,
   loopWindow,
+  activeVideoName,
   activePhotoName,
   sourceMode,
+  isConnected = false,
+  isBusy = false,
 }: LoopOptimizerPanelProps) {
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [crossfadeProgress, setCrossfadeProgress] = useState(0.5);
 
   const handleVideoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -43,9 +55,9 @@ export function LoopOptimizerPanel({
     setAnalyzing(true);
     try {
       const analyzed = await analyzeVideoFile(file, 16);
-      onVideoLoaded(analyzed.objectUrl, analyzed.result, analyzed.frames);
+      onVideoLoaded(analyzed.objectUrl, file, analyzed.result, analyzed.frames);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to analyze video file.');
+      setError(err instanceof Error ? err.message : 'Could not open that video file.');
     } finally {
       setAnalyzing(false);
       e.target.value = '';
@@ -60,32 +72,29 @@ export function LoopOptimizerPanel({
     reader.onload = () => {
       const img = new Image();
       img.onload = () => onPhotoLoaded(img, file.name);
-      img.onerror = () => setError('Could not decode image file.');
+      img.onerror = () => setError('Could not open that photo file.');
       if (typeof reader.result === 'string') {
         img.src = reader.result;
       }
     };
-    reader.onerror = () => setError('Could not read uploaded image.');
+    reader.onerror = () => setError('Could not read that photo file.');
     reader.readAsDataURL(file);
     e.target.value = '';
   };
 
-  const weights = cosineCrossfadeWeights(crossfadeProgress);
-
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="glass-panel flex flex-col justify-between gap-4 rounded-2xl p-5 sm:flex-row sm:items-center">
         <div>
           <span className="mb-1 inline-flex items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/10 px-2.5 py-0.5 font-mono-tech text-[10px] font-medium text-sky-200">
-            <Activity className="h-3 w-3" />
-            MSE Similarity Loop Optimizer + Eulerian Photo Warp
+            <Sparkles className="h-3 w-3" />
+            Automatic Framing • Smooth Loop
           </span>
           <h2 className="font-display text-xl font-bold text-white sm:text-2xl">
-            Loop Lab — Turn Any Clip or Photo into a Living Wallpaper
+            Turn Any Video or Photo into Your Laptop Wallpaper
           </h2>
           <p className="mt-1 max-w-2xl text-sm text-slate-300">
-            Runs real browser-side keyframe extraction and pairwise Rec.709 RGB/luminance MSE analysis (Schödl et al., SIGGRAPH 2000) to find the cleanest loop seam, or applies Eulerian sinusoidal displacement (Holynski et al., CVPR 2021) to still photos.
+            Choose a video or photo from your computer. LumenWall automatically fits it to your screen and sets it behind your icons with ultra-low battery usage.
           </p>
         </div>
 
@@ -96,12 +105,11 @@ export function LoopOptimizerPanel({
             className="glass-pill flex shrink-0 items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium text-white hover:bg-white/15"
           >
             <RotateCcw className="h-3.5 w-3.5 text-sky-300" />
-            Return to GLSL Shaders
+            Back to Glass Wallpapers
           </button>
         )}
       </div>
 
-      {/* Upload Drop Cards */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* Video Upload */}
         <div className="glass-panel flex flex-col justify-between rounded-2xl p-5">
@@ -110,13 +118,19 @@ export function LoopOptimizerPanel({
               <Film className="h-5 w-5 text-sky-300" />
             </div>
             <h3 className="font-display text-base font-semibold text-white">
-              Upload Video Clip (.mp4 / .webm)
+              Upload Your Video (.mp4 / .webm)
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-300">
-              Extracts up to 16 keyframes, computes the full symmetric MSE matrix, and locks onto the optimal <span className="font-mono-tech text-sky-200">[start, end]</span> loop window with lowest boundary discontinuity.
+              Automatically fits your video inside the laptop frame and finds the smoothest seamless loop point.
             </p>
+            {activeVideoName && sourceMode === 'video' && (
+              <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1 font-mono-tech text-[11px] text-emerald-200">
+                <CheckCircle2 className="h-3 w-3" />
+                Loaded: {activeVideoName}
+              </div>
+            )}
           </div>
-          <div className="mt-4">
+          <div className="mt-4 space-y-2">
             <input
               ref={videoInputRef}
               type="file"
@@ -128,12 +142,12 @@ export function LoopOptimizerPanel({
               type="button"
               disabled={analyzing}
               onClick={() => videoInputRef.current?.click()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500/80 to-indigo-500/80 px-4 py-2.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 px-4 py-2.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
             >
               {analyzing ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Extracting Keyframes & Computing MSE…
+                  Fitting video to frame…
                 </>
               ) : (
                 <>
@@ -142,6 +156,18 @@ export function LoopOptimizerPanel({
                 </>
               )}
             </button>
+
+            {sourceMode === 'video' && activeVideoName && onKeepVideo && isConnected && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={onKeepVideo}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-[#04130D] transition hover:bg-emerald-400 disabled:opacity-60"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                Keep This Video as My Wallpaper
+              </button>
+            )}
           </div>
         </div>
 
@@ -152,10 +178,10 @@ export function LoopOptimizerPanel({
               <ImageIcon className="h-5 w-5 text-violet-300" />
             </div>
             <h3 className="font-display text-base font-semibold text-white">
-              Animate Static Photo (.png / .jpg / .webp)
+              Animate a Photo (.png / .jpg / .webp)
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-300">
-              Feeds your image straight into our WebGL2 Eulerian sinusoidal displacement field with chromatic dispersion, frost blur, and mouse parallax — strictly periodic with zero seam.
+              Adds soft, smooth glass wave motion to any still photo right inside the Studio preview frame.
             </p>
             {activePhotoName && sourceMode === 'photo' && (
               <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1 font-mono-tech text-[11px] text-emerald-200">
@@ -178,7 +204,7 @@ export function LoopOptimizerPanel({
               className="flex w-full items-center justify-center gap-2 rounded-xl border border-violet-400/45 bg-violet-500/20 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-violet-500/30"
             >
               <Upload className="h-4 w-4 text-violet-200" />
-              Choose Static Photo
+              Choose Photo
             </button>
           </div>
         </div>
@@ -190,149 +216,40 @@ export function LoopOptimizerPanel({
         </div>
       )}
 
-      {/* MSE Matrix & Loop Window Visualizer */}
-      {loopWindow && frames.length > 0 ? (
+      {loopWindow && frames.length > 0 && (
         <div className="glass-panel rounded-2xl p-5">
-          <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <MetricCard label="Optimal Window" value={`${loopWindow.startSec}s → ${loopWindow.endSec}s`} />
-            <MetricCard label="Loop Duration" value={`${loopWindow.durationSec}s`} />
-            <MetricCard label="Seam MSE" value={loopWindow.mseScore.toFixed(4)} />
-            <MetricCard
-              label="Smoothness"
-              value={`${loopWindow.qualityPercent}%`}
-              accent={loopWindow.qualityPercent >= 75 ? 'text-emerald-300' : 'text-amber-300'}
-            />
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+            <span className="font-semibold text-white">
+              Best Loop Found: {loopWindow.startSec}s → {loopWindow.endSec}s ({loopWindow.durationSec}s)
+            </span>
+            <span className="rounded-lg bg-emerald-500/15 px-2 py-0.5 font-mono-tech text-[11px] text-emerald-200">
+              Smoothness {loopWindow.qualityPercent}%
+            </span>
           </div>
-
-          {/* Keyframe Timeline Strip */}
-          <div className="mb-5">
-            <div className="mb-2 flex items-center justify-between text-xs text-slate-300">
-              <span>Extracted Keyframes (highlighted = active seamless loop)</span>
-              <span className="font-mono-tech text-[10px] text-sky-300">
-                Cross-fade rec: {loopWindow.recommendedCrossfadeSec}s
-              </span>
-            </div>
-            <div className="flex gap-1.5 overflow-x-auto pb-2">
-              {frames.map((f) => {
-                const inside = f.index >= loopWindow.startIndex && f.index <= loopWindow.endIndex;
-                const isBoundary = f.index === loopWindow.startIndex || f.index === loopWindow.endIndex;
-                return (
-                  <div
-                    key={f.index}
-                    className={`relative w-20 shrink-0 overflow-hidden rounded-lg border transition ${
-                      isBoundary
-                        ? 'border-sky-400 ring-2 ring-sky-400/40'
-                        : inside
-                          ? 'border-violet-400/50'
-                          : 'border-white/10 opacity-40'
-                    }`}
-                  >
-                    <img src={f.dataUrl} alt={`Frame ${f.index}`} className="h-12 w-full object-cover" />
-                    <div className="bg-[#07090F]/80 px-1 py-0.5 text-center font-mono-tech text-[9px] text-slate-200">
-                      {f.timeSec.toFixed(1)}s
-                    </div>
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {frames.map((f) => {
+              const inside = f.index >= loopWindow.startIndex && f.index <= loopWindow.endIndex;
+              return (
+                <div
+                  key={f.index}
+                  className={`relative w-20 shrink-0 overflow-hidden rounded-lg border transition ${
+                    inside ? 'border-sky-400/70' : 'border-white/10 opacity-40'
+                  }`}
+                >
+                  <img
+                    src={f.dataUrl}
+                    alt={`Frame ${f.index}`}
+                    className="h-12 w-full object-cover"
+                  />
+                  <div className="bg-[#07090F]/80 px-1 py-0.5 text-center font-mono-tech text-[9px] text-slate-200">
+                    {f.timeSec.toFixed(1)}s
                   </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* MSE Matrix Heatmap + Cosine Cross-fade Preview */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            <div>
-              <h4 className="mb-2 font-display text-sm font-semibold text-white">
-                Pairwise RGB/Luminance MSE Similarity Matrix
-              </h4>
-              <div
-                className="grid gap-0.5 rounded-xl border border-white/10 bg-[#07090F]/80 p-2"
-                style={{ gridTemplateColumns: `repeat(${loopWindow.matrix.length}, minmax(0, 1fr))` }}
-              >
-                {loopWindow.matrix.map((row, r) =>
-                  row.map((val, c) => {
-                    const similarity = Math.max(0, Math.min(1, 1 - Math.sqrt(val) * 2.2));
-                    const isBest =
-                      (r === loopWindow.startIndex && c === loopWindow.endIndex) ||
-                      (r === loopWindow.endIndex && c === loopWindow.startIndex);
-                    return (
-                      <div
-                        key={`${r}-${c}`}
-                        title={`Frame ${r} ↔ ${c}: MSE ${val.toFixed(4)}`}
-                        className={`aspect-square rounded-[2px] ${isBest ? 'ring-2 ring-white' : ''}`}
-                        style={{
-                          backgroundColor: `rgba(56, 189, 248, ${(0.08 + similarity * 0.88).toFixed(2)})`,
-                        }}
-                      />
-                    );
-                  })
-                )}
-              </div>
-              <p className="mt-2 text-[11px] text-slate-400">
-                Bright cyan cells indicate near-identical frames. White-ringed cell marks the chosen optimal loop seam.
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
-              <h4 className="mb-2 font-display text-sm font-semibold text-white">
-                Equal-Power Cosine Cross-Fade Stitch Preview
-              </h4>
-              <div className="relative mb-3 h-24 overflow-hidden rounded-xl border border-white/10 bg-[#07090F]">
-                <img
-                  src={frames[loopWindow.endIndex]?.dataUrl}
-                  alt="Outgoing boundary frame"
-                  className="absolute inset-0 h-full w-full object-cover"
-                  style={{ opacity: weights.outWeight }}
-                />
-                <img
-                  src={frames[loopWindow.startIndex]?.dataUrl}
-                  alt="Incoming boundary frame"
-                  className="absolute inset-0 h-full w-full object-cover"
-                  style={{ opacity: weights.inWeight }}
-                />
-                <div className="absolute bottom-1.5 right-2 rounded bg-[#07090F]/75 px-2 py-0.5 font-mono-tech text-[10px] text-sky-200">
-                  out {Math.round(weights.outWeight * 100)}% / in {Math.round(weights.inWeight * 100)}%
                 </div>
-              </div>
-              <input
-                type="range"
-                className="lw-slider"
-                min={0}
-                max={1}
-                step={0.01}
-                value={crossfadeProgress}
-                onChange={(e) => setCrossfadeProgress(parseFloat(e.target.value))}
-                aria-label="Cross-fade progress"
-              />
-              <p className="mt-2 text-[11px] text-slate-400">
-                Scrub across the boundary stitch: cos(πu/2) & sin(πu/2) preserve constant perceived luminance energy across the seam.
-              </p>
-            </div>
+              );
+            })}
           </div>
-        </div>
-      ) : (
-        <div className="glass-panel-subtle rounded-2xl p-6 text-center text-sm text-slate-400">
-          Upload a local <span className="font-mono-tech text-slate-200">.mp4</span> or{' '}
-          <span className="font-mono-tech text-slate-200">.webm</span> clip above to inspect its real pairwise MSE similarity matrix and optimal seamless loop window.
         </div>
       )}
-    </div>
-  );
-}
-
-function MetricCard({
-  label,
-  value,
-  accent = 'text-white',
-}: {
-  label: string;
-  value: string;
-  accent?: string;
-}) {
-  return (
-    <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5">
-      <div className="text-[10px] uppercase tracking-wider text-slate-400">{label}</div>
-      <div className={`mt-0.5 font-mono-tech text-sm font-semibold sm:text-base ${accent}`}>
-        {value}
-      </div>
     </div>
   );
 }

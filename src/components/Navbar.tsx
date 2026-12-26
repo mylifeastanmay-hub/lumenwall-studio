@@ -1,7 +1,7 @@
-import { BookOpen, MonitorPlay, Layers, Sparkles, Store } from 'lucide-react';
+import { Download, Film, Grid2X2, MonitorCheck, Sparkles } from 'lucide-react';
 import type { BridgeHealth } from '../types/studio';
 
-export type ActiveTab = 'studio' | 'loop-lab' | 'marketplace' | 'research';
+export type ActiveTab = 'studio' | 'loop-lab' | 'marketplace';
 
 interface NavbarProps {
   activeTab: ActiveTab;
@@ -12,9 +12,8 @@ interface NavbarProps {
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Sparkles }> = [
   { id: 'studio', label: 'Studio', icon: Sparkles },
-  { id: 'loop-lab', label: 'Loop Lab', icon: Layers },
-  { id: 'marketplace', label: 'Marketplace', icon: Store },
-  { id: 'research', label: 'Research', icon: BookOpen },
+  { id: 'loop-lab', label: 'Upload Video', icon: Film },
+  { id: 'marketplace', label: 'Free Wallpapers', icon: Grid2X2 },
 ];
 
 export function Navbar({
@@ -41,8 +40,8 @@ export function Navbar({
             <span className="font-display text-sm font-bold tracking-tight text-white sm:text-base">
               LumenWall
             </span>
-            <span className="font-mono-tech text-[10px] text-sky-300/80">
-              HD Glass Studio
+            <span className="font-mono-tech text-[10px] text-emerald-300/90">
+              100% Free • Windows
             </span>
           </span>
         </button>
@@ -51,18 +50,30 @@ export function Navbar({
         <button
           type="button"
           onClick={onOpenConnect}
-          className="order-2 flex items-center gap-2 rounded-xl border border-sky-400/45 bg-gradient-to-r from-sky-500/25 via-indigo-500/25 to-violet-500/30 px-3 py-1.5 text-xs font-semibold text-white shadow-cyan-glow transition hover:border-sky-300/70 hover:brightness-110 sm:order-3 sm:px-3.5 sm:py-2 sm:text-xs"
+          className={`order-2 flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 sm:order-3 sm:px-4 sm:py-2 ${
+            isConnected
+              ? 'border-emerald-400/50 bg-gradient-to-r from-emerald-500/30 to-sky-500/30 shadow-[0_0_20px_rgba(16,185,129,0.22)]'
+              : 'border-sky-400/55 bg-gradient-to-r from-sky-500 to-violet-500 shadow-cyan-glow'
+          }`}
         >
           <span
             className={`h-2 w-2 rounded-full ${
               isConnected
-                ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
-                : 'bg-sky-300 shadow-[0_0_8px_#38bdf8]'
+                ? 'bg-emerald-300 shadow-[0_0_8px_#34d399]'
+                : 'bg-white shadow-[0_0_6px_#ffffff]'
             }`}
           />
-          <MonitorPlay className="h-3.5 w-3.5 shrink-0" />
-          <span className="hidden xs:inline sm:inline">Set as Laptop Wallpaper</span>
-          <span className="xs:hidden sm:hidden">Apply</span>
+          {isConnected ? (
+            <>
+              <MonitorCheck className="h-3.5 w-3.5 shrink-0" />
+              <span>Keep / Delete</span>
+            </>
+          ) : (
+            <>
+              <Download className="h-3.5 w-3.5 shrink-0" />
+              <span>Download App (Free)</span>
+            </>
+          )}
         </button>
 
         {/* Tabs */}

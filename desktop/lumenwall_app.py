@@ -1,20 +1,29 @@
 """
-LumenWall Studio — Standalone Native Windows Desktop App v3.0.
+LumenWall Studio — Unified Zero-PowerShell Self-Installing Desktop App v4.0.
 
-A real desktop application (no browser required!) that lets anyone worldwide:
-- Browse and apply 6 HD glassmorphism live shaders directly as their OS wallpaper
-- Pick ANY local .mp4 / .webm / .mkv / .mov video and set it as their real desktop background
-- Adjust Frost Blur, Chromatic Dispersion, Speed, Hue Shift, and Icon-Legibility Scrim
-- Restore their original static Windows wallpaper in 1 click
-- Keep running silently in the Windows System Tray while syncing with lumenwall-studio.vercel.app
+When run as a single downloaded LumenWall.exe, it automatically:
+- Copies itself into %LOCALAPPDATA%\\LumenWall\\LumenWall.exe
+- Registers auto-start on Windows boot (HKCU\\...\\Run\\LumenWallEngine)
+- Registers the lumenwall:// custom URL protocol
+- Creates Desktop & Start Menu shortcuts (LumenWall.lnk)
+- Starts silently in the background at BELOW_NORMAL priority (near-0% load)
+- Syncs Desktop Wallpaper + Windows Lock Screen (visible on power-on before password)
+- Supports 1-click Keep Wallpaper & Delete Wallpaper (full restore + cleanup)
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
+import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import threading
+import time
+import urllib.parse
+import urllib.request
 import webbrowser
 
 THIS_DIR = Path(__file__).resolve().parent
@@ -23,13 +32,19 @@ if str(THIS_DIR) not in sys.path:
 
 import lumenwall_engine as lw
 
+VERSION = lw.VERSION
+STUDIO_WEB_URL = "https://lumenwall-studio.vercel.app"
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+PROTOCOL_KEY_PATH = r"Software\Classes\lumenwall"
+
 SHADER_CARDS = [
-    ("obsidian-prism", "Liquid Obsidian Prism", "#38BDF8", "#8B5CF6"),
-    ("aurora-veil", "Refractive Aurora Veil", "#22D3EE", "#A78BFA"),
-    ("frosted-caustics", "Kinetic Frosted Caustics", "#38BDF8", "#2DD4BF"),
-    ("iridescent-silk", "Iridescent Silk Glass", "#C084FC", "#F472B6"),
-    ("solar-amber", "Solar Amber Refraction", "#F59E0B", "#F43F5E"),
-    ("deep-ocean-bokeh", "Deep Ocean Bokeh", "#0EA5E9", "#6366F1"),
+    ("obsidian-prism", "Liquid Obsidian Prism", "#38BDF8"),
+    ("aurora-veil", "Refractive Aurora Veil", "#22D3EE"),
+    ("frosted-caustics", "Kinetic Frosted Caustics", "#38BDF8"),
+    ("iridescent-silk", "Iridescent Silk Glass", "#C084FC"),
+    ("solar-amber", "Solar Amber Refraction", "#F59E0B"),
+    ("deep-ocean-bokeh", "Deep Ocean Bokeh", "#0EA5E9"),
 ]
 
 DARK_STYLE = """
@@ -39,7 +54,7 @@ QMainWindow, QWidget#root {
     font-family: 'Segoe UI', Inter, sans-serif;
 }
 QFrame#card {
-    background-color: rgba(15, 20, 34, 0.88);
+    background-color: rgba(15, 20, 34, 0.90);
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 14px;
 }
@@ -65,42 +80,221 @@ QPushButton:hover {
     background-color: rgba(255, 255, 255, 0.14);
     border-color: rgba(56, 189, 248, 0.5);
 }
-QPushButton#primary {
-    background-color: #0EA5E9;
-    border: 1px solid #38BDF8;
-    color: #07090F;
+QPushButton#keepBtn {
+    background-color: #10B981;
+    border: 1px solid #34D399;
+    color: #04130D;
     font-weight: 700;
-    padding: 11px 18px;
+    padding: 12px 18px;
+    font-size: 13px;
 }
-QPushButton#primary:hover {
-    background-color: #38BDF8;
+QPushButton#keepBtn:hover {
+    background-color: #34D399;
 }
-QPushButton#danger {
-    background-color: rgba(244, 63, 94, 0.14);
-    border: 1px solid rgba(244, 63, 94, 0.45);
+QPushButton#deleteBtn {
+    background-color: rgba(244, 63, 94, 0.16);
+    border: 1px solid rgba(244, 63, 94, 0.5);
     color: #FDA4AF;
+    font-weight: 700;
+    padding: 12px 18px;
+    font-size: 13px;
 }
-QSlider::groove:horizontal {
-    height: 6px;
-    background: rgba(255, 255, 255, 0.12);
-    border-radius: 3px;
-}
-QSlider::handle:horizontal {
-    background: #38BDF8;
-    width: 14px;
-    height: 14px;
-    margin: -4px 0;
-    border-radius: 7px;
+QPushButton#deleteBtn:hover {
+    background-color: rgba(244, 63, 94, 0.28);
 }
 """
 
 
+def _register_protocol_handler(exe_path: Path) -> None:
+    if sys.platform != "win32":
+        return
+    import winreg
+
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY_PATH) as key:
+            winreg.SetValueEx(key, "", 0, winreg.REG_SZ, "URL:LumenWall Protocol")
+            winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY_PATH + r"\shell\open\command") as key:
+            winreg.SetValueEx(
+                key,
+                "",
+                0,
+                winreg.REG_SZ,
+                f'"{exe_path.resolve(strict=False)}" --uri "%1"',
+            )
+    except Exception:
+        pass
+
+
+def _create_shortcuts(exe_path: Path) -> None:
+    if sys.platform != "win32":
+        return
+    target = str(exe_path.resolve(strict=False))
+    work_dir = str(exe_path.resolve(strict=False).parent)
+    ps_script = (
+        "$wsh = New-Object -ComObject WScript.Shell; "
+        "$paths = @("
+        "(Join-Path ([Environment]::GetFolderPath('Desktop')) 'LumenWall.lnk'), "
+        "(Join-Path ([Environment]::GetFolderPath('Programs')) 'LumenWall.lnk')"
+        "); "
+        "foreach ($p in $paths) { "
+        "$sc = $wsh.CreateShortcut($p); "
+        "$sc.TargetPath = $env:LW_TARGET; "
+        "$sc.WorkingDirectory = $env:LW_WORKDIR; "
+        "$sc.Description = 'LumenWall — Free Live Desktop & Lock Screen Wallpaper'; "
+        "$sc.Save() "
+        "}"
+    )
+    import os
+
+    env = os.environ.copy()
+    env["LW_TARGET"] = target
+    env["LW_WORKDIR"] = work_dir
+    try:
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
+            env=env,
+            capture_output=True,
+            timeout=10,
+            creationflags=lw.CREATE_NO_WINDOW,
+        )
+    except Exception:
+        pass
+
+
+def _probe_existing_bridge(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/api/health", timeout=1.0) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _forward_uri_to_running(uri: str, port: int) -> None:
+    try:
+        parsed = urllib.parse.urlparse(uri)
+        if parsed.scheme.lower() != "lumenwall":
+            return
+        qs = urllib.parse.parse_qs(parsed.query)
+        action = (parsed.netloc or parsed.path.strip("/")).lower()
+        if action == "delete":
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{int(port)}/api/delete",
+                method="POST",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+            )
+            urllib.request.urlopen(req, timeout=5.0).read()
+            return
+        raw_url = qs.get("url", [None])[0]
+        if raw_url:
+            validated = lw.validate_url(raw_url)
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{int(port)}/api/keep",
+                method="POST",
+                data=json.dumps({"url": validated}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            urllib.request.urlopen(req, timeout=5.0).read()
+    except Exception:
+        pass
+
+
+def _wait_for_bridge_gone(port: int, timeout_s: float = 3.5) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not _probe_existing_bridge(port):
+            return
+        time.sleep(0.15)
+
+
+def self_install_if_needed(raw_args: list[str], port: int = lw.DEFAULT_BRIDGE_PORT) -> bool:
+    """
+    If running as a frozen LumenWall.exe outside %LOCALAPPDATA%\\LumenWall,
+    silently self-install, register startup & shortcuts, launch detached, and exit.
+    """
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return False
+    current_exe = Path(sys.executable).resolve(strict=False)
+    install_dir = lw.default_storage_dir()
+    dest_exe = (install_dir / "LumenWall.exe").resolve(strict=False)
+    if current_exe == dest_exe:
+        return False
+
+    install_dir.mkdir(parents=True, exist_ok=True)
+    # Stop any existing bridge so we can cleanly overwrite LumenWall.exe
+    lw.send_stop_signal(port)
+    _wait_for_bridge_gone(port, 4.0)
+    # Wait briefly for Windows to unmap any exiting LumenWall.exe process before overwriting
+    copied = False
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        try:
+            shutil.copy2(current_exe, dest_exe)
+            copied = True
+            break
+        except PermissionError:
+            time.sleep(0.25)
+    if not copied:
+        return False
+
+    _register_protocol_handler(dest_exe)
+    _create_shortcuts(dest_exe)
+    try:
+        lw.install_startup(port=port, exe_override=dest_exe)
+    except Exception:
+        pass
+
+    forward_args = [str(dest_exe)]
+    for a in raw_args:
+        forward_args.append(a)
+    try:
+        subprocess.Popen(
+            forward_args,
+            cwd=str(install_dir),
+            creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            close_fds=True,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _parse_uri_url(uri: str | None) -> str | None:
+    if not uri:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(uri)
+        if parsed.scheme.lower() != "lumenwall":
+            return None
+        qs = urllib.parse.parse_qs(parsed.query)
+        raw = qs.get("url", [None])[0]
+        return lw.validate_url(raw) if raw else None
+    except Exception:
+        return None
+
+
 def run_desktop_app(
-    initial_url: str = lw.DEFAULT_WALLPAPER_URL,
+    initial_url: str | None = None,
     initial_video: str | None = None,
     port: int = lw.DEFAULT_BRIDGE_PORT,
     start_minimized: bool = False,
+    uri: str | None = None,
 ) -> int:
+    lw.set_low_process_priority()
+
+    # Single-instance guard: never spawn duplicate wallpaper engines
+    if _probe_existing_bridge(port):
+        if uri:
+            _forward_uri_to_running(uri, port)
+        elif not start_minimized:
+            webbrowser.open(STUDIO_WEB_URL)
+        return 0
+
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        exe_self = Path(sys.executable).resolve(strict=False)
+        _register_protocol_handler(exe_self)
+
     from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
     from PyQt6.QtWidgets import (
@@ -113,7 +307,6 @@ def run_desktop_app(
         QMainWindow,
         QMenu,
         QPushButton,
-        QSlider,
         QSystemTrayIcon,
         QVBoxLayout,
         QWidget,
@@ -125,10 +318,30 @@ def run_desktop_app(
     app.setStyleSheet(DARK_STYLE)
 
     engine = lw.LumenWallEngine(pause_on_battery=True, pause_on_fullscreen=True)
-    if initial_video:
-        engine.apply(video_path=initial_video)
-    else:
+    engine.port = int(port)
+
+    # Restore saved Keep state on boot, or apply passed initial media
+    uri_url = _parse_uri_url(uri)
+    saved = lw.load_kept_state()
+    if initial_video and Path(initial_video).is_file():
+        engine.keep(video_path=initial_video)
+    elif uri_url:
+        engine.keep(url=uri_url)
+    elif initial_url:
         engine.apply(url=initial_url)
+    elif saved:
+        sv_vid = saved.get("video")
+        sv_url = saved.get("url")
+        sv_preset = saved.get("preset")
+        if isinstance(sv_vid, str) and Path(sv_vid).is_file():
+            engine.keep(video_path=sv_vid, preset=sv_preset)
+        elif isinstance(sv_url, str):
+            engine.keep(url=sv_url, preset=sv_preset)
+    elif start_minimized:
+        # Launched silently at boot with no kept wallpaper -> stay truly inactive (0% load, hidden canvas)
+        engine.set_inactive()
+    else:
+        engine.apply(url=lw.DEFAULT_WALLPAPER_URL)
 
     engine.start_monitor()
     srv = lw.create_bridge_server(engine, host=lw.DEFAULT_BRIDGE_HOST, port=port)
@@ -136,7 +349,7 @@ def run_desktop_app(
 
     _wall_widget, shutdown_wall = lw.create_layered_wallpaper_widget(engine)
 
-    # Create simple cyan-violet orb icon programmatically for taskbar & tray
+    # Programmatic tray/taskbar icon (zero external asset dependencies)
     pix = QPixmap(64, 64)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
@@ -150,29 +363,34 @@ def run_desktop_app(
     app_icon = QIcon(pix)
 
     win = QMainWindow()
-    win.setWindowTitle("LumenWall Studio v3.0 — Native Desktop Wallpaper")
+    win.setWindowTitle(f"LumenWall v{VERSION} — Free Live Wallpaper")
     win.setWindowIcon(app_icon)
-    win.resize(620, 620)
+    win.resize(560, 480)
 
     root = QWidget()
     root.setObjectName("root")
     main_layout = QVBoxLayout(root)
-    main_layout.setContentsMargins(18, 18, 18, 18)
+    main_layout.setContentsMargins(20, 20, 20, 20)
     main_layout.setSpacing(14)
 
-    header = QLabel("LumenWall Studio v3.0")
+    header = QLabel("LumenWall")
     header.setObjectName("heading")
     sub = QLabel(
-        f"Dual-Layer OS Wallpaper + Live Motion • Windows 10/11 (24H2/25H2) • Bridge 127.0.0.1:{port}"
+        "Free • Desktop + Lock Screen • Ultra-Low Battery Eco Mode (auto-pauses when covered)"
     )
     sub.setObjectName("muted")
     main_layout.addWidget(header)
     main_layout.addWidget(sub)
 
-    status_lbl = QLabel("Status: OS Wallpaper Replaced • Live Motion Active")
+    status_lbl = QLabel(
+        "Kept — active on Desktop, Lock Screen & Startup!"
+        if engine.kept
+        else "Ready — pick a wallpaper or upload a video, then click Keep Wallpaper."
+    )
+    status_lbl.setWordWrap(True)
     status_lbl.setStyleSheet(
         "background: rgba(16,185,129,0.14); border: 1px solid rgba(16,185,129,0.45);"
-        "border-radius: 10px; padding: 8px 12px; color: #6EE7B7; font-size: 12px; font-weight: 600;"
+        "border-radius: 10px; padding: 9px 12px; color: #6EE7B7; font-size: 12px; font-weight: 600;"
     )
     main_layout.addWidget(status_lbl)
 
@@ -181,22 +399,22 @@ def run_desktop_app(
         "video": engine.active_video,
     }
 
-    # Shader picker card
+    # Shader picker card (all free)
     shader_card = QFrame()
     shader_card.setObjectName("card")
     sc_layout = QVBoxLayout(shader_card)
-    sc_title = QLabel("Choose HD Glassmorphism Shader")
+    sc_title = QLabel("Choose Free Live Wallpaper")
     sc_title.setStyleSheet("font-weight: 700; font-size: 13px;")
     sc_layout.addWidget(sc_title)
 
     grid = QGridLayout()
     grid.setSpacing(8)
 
-    def apply_current_shader(shader_id: str) -> None:
+    def preview_shader(shader_id: str) -> None:
         state["video"] = None
         state["preset"]["shaderId"] = shader_id
         url = (
-            f"https://lumenwall-studio.vercel.app/?wallpaper=1&shader={shader_id}"
+            f"{STUDIO_WEB_URL}/?wallpaper=1&shader={shader_id}"
             f"&frost={state['preset']['frostBlur']:.2f}"
             f"&disp={state['preset']['chromaticDispersion']:.2f}"
             f"&speed={state['preset']['refractionSpeed']:.2f}"
@@ -205,68 +423,46 @@ def run_desktop_app(
             f"&scrim={state['preset']['scrimOpacity']:.2f}"
         )
         engine.apply(url=url, preset=state["preset"])
-        status_lbl.setText(f"Active OS Wallpaper + Live Shader: {shader_id}")
+        status_lbl.setText(f"Previewing {shader_id} — click Keep Wallpaper to save on boot & Lock Screen.")
 
-    for idx, (sid, name, c1, c2) in enumerate(SHADER_CARDS):
+    for idx, (sid, name, accent) in enumerate(SHADER_CARDS):
         btn = QPushButton(name)
         btn.setStyleSheet(
-            f"text-align: left; padding: 10px 12px; border-left: 4px solid {c1}; "
+            f"text-align: left; padding: 10px 12px; border-left: 4px solid {accent}; "
             f"background: rgba(15, 20, 34, 0.92);"
         )
-        btn.clicked.connect(lambda _checked=False, s=sid: apply_current_shader(s))
+        btn.clicked.connect(lambda _checked=False, s=sid: preview_shader(s))
         grid.addWidget(btn, idx // 2, idx % 2)
     sc_layout.addLayout(grid)
     main_layout.addWidget(shader_card)
 
-    # Controls card
-    ctrl_card = QFrame()
-    ctrl_card.setObjectName("card")
-    cc_layout = QVBoxLayout(ctrl_card)
-    sliders: dict[str, QSlider] = {}
+    def do_keep() -> None:
+        try:
+            # Always keep the engine's current active media & preset (never a stale startup snapshot)
+            res = engine.keep()
+            if res.get("active_video"):
+                status_lbl.setText(f"Kept! Video active on Desktop, Lock Screen & Startup.")
+            else:
+                status_lbl.setText("Kept! Active on Desktop, Lock Screen & Startup — close anytime.")
+        except Exception as exc:
+            status_lbl.setText(f"Could not keep wallpaper: {exc}")
 
-    def add_slider(key: str, label: str, low: int, high: int, initial: int, fmt) -> None:
-        row = QHBoxLayout()
-        lbl = QLabel(label)
-        lbl.setFixedWidth(160)
-        lbl.setStyleSheet("font-size: 12px; color: #CBD5E1;")
-        val_lbl = QLabel(fmt(initial))
-        val_lbl.setFixedWidth(54)
-        val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        val_lbl.setStyleSheet("font-size: 12px; color: #38BDF8; font-weight: 600;")
-        s = QSlider(Qt.Orientation.Horizontal)
-        s.setRange(low, high)
-        s.setValue(initial)
-        s.valueChanged.connect(lambda v, vl=val_lbl, f=fmt: vl.setText(f(v)))
-        sliders[key] = s
-        row.addWidget(lbl)
-        row.addWidget(s)
-        row.addWidget(val_lbl)
-        cc_layout.addLayout(row)
-
-    p0 = state["preset"]
-    add_slider("frostBlur", "Frost Blur", 0, 100, int(p0["frostBlur"] * 100), lambda v: f"{v}%")
-    add_slider("chromaticDispersion", "Chromatic Dispersion", 0, 100, int(p0["chromaticDispersion"] * 100), lambda v: f"{v}%")
-    add_slider("refractionSpeed", "Motion Speed", 25, 200, int(p0["refractionSpeed"] * 100), lambda v: f"{v/100:.2f}x")
-    add_slider("hueShift", "Hue Shift", -180, 180, int(p0["hueShift"]), lambda v: f"{v}°")
-    add_slider("scrimOpacity", "Icon Legibility Scrim", 0, 85, int(p0["scrimOpacity"] * 100), lambda v: f"{v}%")
-    main_layout.addWidget(ctrl_card)
-
-    def sync_and_apply() -> None:
-        state["preset"]["frostBlur"] = sliders["frostBlur"].value() / 100.0
-        state["preset"]["chromaticDispersion"] = sliders["chromaticDispersion"].value() / 100.0
-        state["preset"]["refractionSpeed"] = sliders["refractionSpeed"].value() / 100.0
-        state["preset"]["hueShift"] = sliders["hueShift"].value()
-        state["preset"]["scrimOpacity"] = sliders["scrimOpacity"].value() / 100.0
-        if state["video"]:
-            engine.apply(video_path=state["video"], preset=state["preset"])
-            status_lbl.setText(f"Active Video Wallpaper: {Path(state['video']).name}")
+    def do_delete() -> None:
+        state["video"] = None
+        res = engine.delete_wallpaper()
+        wp_ok = bool(res.get("wallpaper_restored"))
+        ls_ok = bool(res.get("lockscreen_restored"))
+        if wp_ok and ls_ok:
+            status_lbl.setText("Deleted! Original Windows Desktop & Lock Screen restored.")
+        elif wp_ok:
+            status_lbl.setText("Deleted! Original Desktop restored (Lock Screen backup unavailable).")
         else:
-            apply_current_shader(state["preset"]["shaderId"])
+            status_lbl.setText("Deleted! Wallpaper stopped and cleaned up.")
 
     def browse_video() -> None:
         chosen, _ = QFileDialog.getOpenFileName(
             win,
-            "Select Video for Live Desktop Wallpaper",
+            "Choose Video Wallpaper",
             str(Path.home()),
             "Videos (*.mp4 *.webm *.mkv *.mov *.m4v)",
         )
@@ -274,18 +470,10 @@ def run_desktop_app(
             return
         try:
             state["video"] = chosen
-            engine.apply(video_path=chosen, preset=state["preset"])
-            status_lbl.setText(f"Active Video Wallpaper: {Path(chosen).name}")
+            engine.keep(video_path=chosen, preset=state["preset"])
+            status_lbl.setText(f"Kept! Playing {Path(chosen).name} on Desktop, Lock Screen & Startup.")
         except Exception as exc:
             status_lbl.setText(f"Video error: {exc}")
-
-    def do_restore() -> None:
-        engine.pause("manual")
-        res = engine.restore_wallpaper()
-        if res.get("ok"):
-            status_lbl.setText("Restored original Windows wallpaper.")
-        else:
-            status_lbl.setText("Paused live motion (no original backup file found).")
 
     def do_quit() -> None:
         shutdown_wall()
@@ -295,48 +483,48 @@ def run_desktop_app(
         tray.hide()
         app.quit()
 
-    apply_btn = QPushButton("Set as My Laptop Wallpaper (OS + Live)")
-    apply_btn.setObjectName("primary")
-    apply_btn.clicked.connect(sync_and_apply)
-    main_layout.addWidget(apply_btn)
+    # Primary Keep / Delete buttons
+    kd_row = QHBoxLayout()
+    kd_row.setSpacing(10)
+    keep_btn = QPushButton("Keep Wallpaper")
+    keep_btn.setObjectName("keepBtn")
+    keep_btn.clicked.connect(do_keep)
+    del_btn = QPushButton("Delete Wallpaper")
+    del_btn.setObjectName("deleteBtn")
+    del_btn.clicked.connect(do_delete)
+    kd_row.addWidget(keep_btn, 1)
+    kd_row.addWidget(del_btn, 1)
+    main_layout.addLayout(kd_row)
 
+    # Secondary convenience row
     action_row = QHBoxLayout()
-    vid_btn = QPushButton("Browse Local Video (.mp4/.webm)")
+    vid_btn = QPushButton("Upload Video (.mp4 / .webm)")
     vid_btn.clicked.connect(browse_video)
-    pause_btn = QPushButton("Pause / Resume")
-    pause_btn.clicked.connect(
-        lambda: engine.resume() if engine.paused else engine.pause("manual")
-    )
-    restore_btn = QPushButton("Restore Original")
-    restore_btn.setObjectName("danger")
-    restore_btn.clicked.connect(do_restore)
-    web_btn = QPushButton("Open Web Studio")
-    web_btn.clicked.connect(lambda: webbrowser.open("https://lumenwall-studio.vercel.app"))
-    action_row.addWidget(vid_btn)
-    action_row.addWidget(pause_btn)
-    action_row.addWidget(restore_btn)
-    action_row.addWidget(web_btn)
+    web_btn = QPushButton("Open Free Web Studio")
+    web_btn.clicked.connect(lambda: webbrowser.open(STUDIO_WEB_URL))
+    action_row.addWidget(vid_btn, 1)
+    action_row.addWidget(web_btn, 1)
     main_layout.addLayout(action_row)
 
     win.setCentralWidget(root)
 
-    # System tray keeps live wallpaper running when studio window is closed
     tray = QSystemTrayIcon(app_icon, win)
-    tray.setToolTip("LumenWall Studio v3.0 — Live Desktop Wallpaper")
+    tray.setToolTip(f"LumenWall v{VERSION} — Live Wallpaper (Eco Mode)")
     menu = QMenu()
-    act_open = QAction("Open LumenWall Studio", menu)
+    act_open = QAction("Open LumenWall", menu)
     act_open.triggered.connect(lambda: (win.show(), win.raise_(), win.activateWindow()))
-    act_toggle = QAction("Pause / Resume Wallpaper", menu)
-    act_toggle.triggered.connect(
-        lambda: engine.resume() if engine.paused else engine.pause("manual")
-    )
-    act_restore = QAction("Restore Original Wallpaper", menu)
-    act_restore.triggered.connect(do_restore)
+    act_keep = QAction("Keep Current Wallpaper", menu)
+    act_keep.triggered.connect(do_keep)
+    act_del = QAction("Delete Wallpaper", menu)
+    act_del.triggered.connect(do_delete)
+    act_web = QAction("Open Web Studio", menu)
+    act_web.triggered.connect(lambda: webbrowser.open(STUDIO_WEB_URL))
     act_quit = QAction("Quit LumenWall", menu)
     act_quit.triggered.connect(do_quit)
     menu.addAction(act_open)
-    menu.addAction(act_toggle)
-    menu.addAction(act_restore)
+    menu.addAction(act_keep)
+    menu.addAction(act_del)
+    menu.addAction(act_web)
     menu.addSeparator()
     menu.addAction(act_quit)
     tray.setContextMenu(menu)
@@ -353,6 +541,12 @@ def run_desktop_app(
 
     win.closeEvent = on_close  # type: ignore[method-assign]
 
+    from PyQt6.QtCore import QTimer
+
+    watch_stop = QTimer()
+    watch_stop.timeout.connect(lambda: do_quit() if engine.stopped else None)
+    watch_stop.start(250)
+
     if not start_minimized:
         win.show()
 
@@ -360,17 +554,25 @@ def run_desktop_app(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="LumenWall Studio Standalone Desktop App v3.0")
-    parser.add_argument("--url", type=str, default=lw.DEFAULT_WALLPAPER_URL)
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(description="LumenWall Free Live Wallpaper App v4.0")
+    parser.add_argument("--url", type=str, default=None)
     parser.add_argument("--video", type=str, default=None)
+    parser.add_argument("--uri", type=str, default=None)
     parser.add_argument("--port", type=int, default=lw.DEFAULT_BRIDGE_PORT)
     parser.add_argument("--minimized", action="store_true", help="Launch silently to system tray")
-    args = parser.parse_args(argv)
+    parser.add_argument("--background", action="store_true", help="Launch silently on Windows boot")
+    args = parser.parse_args(raw_args)
+
+    if self_install_if_needed(raw_args, port=args.port):
+        return 0
+
     return run_desktop_app(
         initial_url=args.url,
         initial_video=args.video,
         port=args.port,
-        start_minimized=args.minimized,
+        start_minimized=bool(args.minimized or args.background),
+        uri=args.uri,
     )
 
 

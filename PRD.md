@@ -71,3 +71,12 @@
 - [x] Pass 3: Live shader hot-swap (`obsidian-prism` → `solar-amber` `R>B` live & OS PNG → `aurora-veil` `B>R`)
 - [x] Pass 4: Real local `.mp4` video loop playback behind desktop icons (`VIDEO_BG_MEAN_DIFF=58.3235`, `99.81%` pixels changed)
 - [x] Pass 5: Pause / Resume / Restore Original OS Wallpaper / Re-Apply `obsidian-prism` round-trip + CodeRabbit review remediated
+
+## Stage 10: LumenWall v4.0 — Zero-PowerShell Single-EXE Consumer Release (100% Free, Lock Screen, Eco Mode, Keep/Delete)
+- [x] Remove Research tab and references from active website UI (`Navbar.tsx`, `App.tsx`); make all wallpapers 100% Free (`presets.ts`, `MarketplaceSection.tsx`); remove paid pricing tiers & revenue calculator
+- [x] Simplify web UI to ONE download button (`LumenWall.exe`) + automatic video-to-background framing + `Keep Wallpaper` / `Delete Wallpaper` controls (`App.tsx`, `DesktopConnectModal.tsx`, `LoopOptimizerPanel.tsx`, `companionBridge.ts`)
+- [x] Upgrade `desktop/lumenwall_engine.py` to v4.0.0: `BELOW_NORMAL_PRIORITY_CLASS`, `IsZoomed` occlusion pause (`window_covered`), `battery_saver` pause, adaptive 24/15 fps Eco mode, `640×360` FBO, 720p video cap, rotating `os_wallpaper_<uuid>.png`, WinRT Windows Lock Screen backup/set/restore, persistent `state.json`, `POST /api/keep`, `POST /api/delete`, `POST /api/upload-video?keep=1`
+- [x] Upgrade `desktop/lumenwall_app.py` into self-installing single-EXE app (`%LOCALAPPDATA%\LumenWall\LumenWall.exe`, startup Run key via `exe_override`, `lumenwall://` protocol handler, Desktop & Start Menu shortcuts, single-instance guard, Keep/Delete UI)
+- [x] Build `desktop/dist/LumenWall.exe` (92.45 MB) via `desktop/build_exe.py` (PyInstaller 6.22.3) and gitignore binaries
+- [x] Pass `pytest` (25/25), `vitest` (13/13), `tsc --noEmit` (0 errors), `vite build` (232.88 kB JS)
+- [x] Verify all 5 live hardware checks on built `LumenWall.exe` (self-install, Lock Screen + Desktop Keep, video upload Keep, 0.000s Eco CPU delta when covered, full Delete restore/cleanup)

@@ -212,18 +212,38 @@ class TestPowerAndFullscreenPolicy:
         assert engine_mod.should_pause_for_power(1, 1, 15, pause_on_battery=True) == (False, None)
         # Desktop PC without battery -> run even if ac_line_status unexpected
         assert engine_mod.should_pause_for_power(0, 128, 255, pause_on_battery=True) == (False, None)
+        # Battery saver enabled -> pause immediately
+        assert engine_mod.should_pause_for_power(1, 1, 80, pause_on_battery=True, battery_saver=True) == (True, "battery_saver")
         # Battery pause disabled -> run
         assert engine_mod.should_pause_for_power(0, 1, 10, pause_on_battery=False) == (False, None)
 
     def test_fullscreen_pause_policy(self) -> None:
         # Fullscreen game -> pause
         assert engine_mod.should_pause_for_foreground((0, 0, 1920, 1080), 1920, 1080) == (True, "fullscreen_app")
+        # Maximized window -> pause to save CPU/GPU
+        assert engine_mod.should_pause_for_foreground((0, 0, 1920, 1040), 1920, 1080, is_maximized=True) == (True, "window_covered")
         # Desktop shell (Progman / WorkerW) -> never pause
         assert engine_mod.should_pause_for_foreground((0, 0, 1920, 1080), 1920, 1080, is_desktop_shell=True) == (False, None)
         # Own wallpaper window -> never pause
         assert engine_mod.should_pause_for_foreground((0, 0, 1920, 1080), 1920, 1080, is_own_window=True) == (False, None)
         # Normal windowed app -> run
         assert engine_mod.should_pause_for_foreground((100, 100, 1200, 800), 1920, 1080) == (False, None)
+
+    def test_backup_original_lockscreen_never_overwrites(self, tmp_path: Path) -> None:
+        manifest = tmp_path / "orig.json"
+        lw_wall = tmp_path / "os_wallpaper.png"
+        saved1 = engine_mod.backup_original_lockscreen(
+            current_path=r"C:\Windows\Web\Screen\img100.jpg",
+            manifest_path=manifest,
+            lumenwall_wallpaper_path=lw_wall,
+        )
+        assert saved1 == r"C:\Windows\Web\Screen\img100.jpg"
+        saved2 = engine_mod.backup_original_lockscreen(
+            current_path=str(lw_wall),
+            manifest_path=manifest,
+            lumenwall_wallpaper_path=lw_wall,
+        )
+        assert saved2 == r"C:\Windows\Web\Screen\img100.jpg"
 
 
 class TestHtmlPlayerAndStartupCommand:
@@ -285,10 +305,13 @@ class TestHttpBridgeEndpoints:
             assert code == 200
             assert health["ok"] is True
             assert health["service"] == "lumenwall-bridge"
-            assert health["version"] == "3.0.0"
+            assert health["version"] == "4.0.0"
             assert health["backend"] in {"native-layered-gpu", "edge"}
             assert "active_video" not in health
             assert "os_wallpaper_synced" in health
+            assert "lockscreen_synced" in health
+            assert "kept" in health
+            assert "deleted" in health
 
             # Restore endpoint (non-mutating when enable_desktop_attach=False)
             code, restored = _req("POST", "/api/restore-wallpaper")
@@ -356,6 +379,30 @@ class TestHttpBridgeEndpoints:
 
             code, resumed = _req("POST", "/api/resume")
             assert code == 200 and resumed["paused"] is False
+
+            # Reject cross-site simple POST to persistent mutation endpoints
+            bad_del = urllib.request.Request(
+                f"{base}/api/delete",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "Origin": "https://evil-site.example"},
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(bad_del, timeout=3)
+                raise AssertionError("Expected 403 for cross-site /api/delete")
+            except urllib.error.HTTPError as err:
+                assert err.code == 403
+
+            # Keep & Delete lifecycle (non-mutating when enable_desktop_attach=False)
+            code, kept = _req(
+                "POST",
+                "/api/keep",
+                {"url": "https://lumenwall-studio.vercel.app/?wallpaper=1&shader=obsidian-prism"},
+            )
+            assert code == 200 and kept["kept"] is True and kept["deleted"] is False
+
+            code, deleted = _req("POST", "/api/delete", {})
+            assert code == 200 and deleted["kept"] is False and deleted["deleted"] is True and deleted["paused"] is True
 
             # Status
             code, status = _req("GET", "/api/status")

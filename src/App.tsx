@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { MonitorPlay, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  Loader2,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Upload,
+  Zap,
+} from 'lucide-react';
 import { DEFAULT_STUDIO_PARAMS } from './data/presets';
 import type {
   BridgeHealth,
@@ -9,13 +18,20 @@ import type {
   StudioParams,
 } from './types/studio';
 import { isValidLoopPeriod, isValidShaderId, sanitizeStudioParams } from './lib/validation';
-import { probeBridgeHealth } from './lib/companionBridge';
+import {
+  buildWallpaperPlayerUrl,
+  deleteWallpaper,
+  keepShaderWallpaper,
+  keepVideoWallpaper,
+  probeBridgeHealth,
+  triggerExeDownload,
+} from './lib/companionBridge';
+import { analyzeVideoFile } from './lib/loopAnalyzer';
 import { Navbar, type ActiveTab } from './components/Navbar';
 import { StudioCanvas } from './components/StudioCanvas';
 import { ControlPanel } from './components/ControlPanel';
 import { LoopOptimizerPanel } from './components/LoopOptimizerPanel';
 import { MarketplaceSection } from './components/MarketplaceSection';
-import { ResearchViewer } from './components/ResearchViewer';
 import { DesktopConnectModal } from './components/DesktopConnectModal';
 
 function parseUrlWallpaperParams(): { isWallpaperMode: boolean; params: StudioParams } {
@@ -54,6 +70,8 @@ function parseUrlWallpaperParams(): { isWallpaperMode: boolean; params: StudioPa
 
 export function App() {
   const initial = useMemo(() => parseUrlWallpaperParams(), []);
+  const quickVideoInputRef = useRef<HTMLInputElement | null>(null);
+
   const [params, setParams] = useState<StudioParams>(initial.params);
   const [activeTab, setActiveTab] = useState<ActiveTab>('studio');
   const [connectOpen, setConnectOpen] = useState(false);
@@ -63,8 +81,18 @@ export function App() {
   const [photoImage, setPhotoImage] = useState<HTMLImageElement | null>(null);
   const [photoName, setPhotoName] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoName, setVideoName] = useState<string | null>(null);
   const [frames, setFrames] = useState<FrameThumbnail[]>([]);
   const [loopWindow, setLoopWindow] = useState<LoopWindowResult | null>(null);
+
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [actionKind, setActionKind] = useState<'ok' | 'err'>('ok');
+  const [waitingAfterDownload, setWaitingAfterDownload] = useState(false);
+
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : 'https://lumenwall-studio.vercel.app';
 
   const updateParams = useCallback((patch: Partial<StudioParams>) => {
     setParams((prev) => sanitizeStudioParams({ ...prev, ...patch }, prev));
@@ -74,38 +102,70 @@ export function App() {
     setContrast(report);
   }, []);
 
-  // Revoke object URLs on replacement/unmount to prevent memory leaks
+  const refreshBridge = useCallback(async () => {
+    const h = await probeBridgeHealth(1200);
+    setBridgeHealth(h);
+    if (h.connected) setWaitingAfterDownload(false);
+    return h;
+  }, []);
+
   useEffect(() => {
     return () => {
       if (videoUrl) URL.revokeObjectURL(videoUrl);
     };
   }, [videoUrl]);
 
-  // Passive bridge health probe once on load (non-blocking)
+  // Passive bridge check on load and window focus
   useEffect(() => {
     if (initial.isWallpaperMode) return;
-    let cancelled = false;
-    void probeBridgeHealth(1200).then((health) => {
-      if (!cancelled) setBridgeHealth(health);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [initial.isWallpaperMode]);
+    void refreshBridge();
+    const onFocus = () => void refreshBridge();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [initial.isWallpaperMode, refreshBridge]);
+
+  // Auto-poll every 3s right after clicking Download so we connect automatically once opened
+  useEffect(() => {
+    if (!waitingAfterDownload || bridgeHealth?.connected) return;
+    const id = window.setInterval(() => void refreshBridge(), 3000);
+    return () => window.clearInterval(id);
+  }, [waitingAfterDownload, bridgeHealth?.connected, refreshBridge]);
 
   const handleVideoLoaded = useCallback(
-    (nextUrl: string, result: LoopWindowResult, nextFrames: FrameThumbnail[]) => {
+    (nextUrl: string, file: File, result: LoopWindowResult, nextFrames: FrameThumbnail[]) => {
       setVideoUrl((prev) => {
         if (prev && prev !== nextUrl) URL.revokeObjectURL(prev);
         return nextUrl;
       });
+      setVideoFile(file);
+      setVideoName(file.name);
       setLoopWindow(result);
       setFrames(nextFrames);
       updateParams({ sourceMode: 'video' });
       setActiveTab('studio');
+      setActionKind('ok');
+      setActionMsg(`Video "${file.name}" fitted to frame! Click Keep Wallpaper to set it live.`);
     },
     [updateParams]
   );
+
+  const handleQuickVideoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setActionBusy(true);
+    setActionMsg(`Fitting "${file.name}" into your laptop frame…`);
+    setActionKind('ok');
+    try {
+      const analyzed = await analyzeVideoFile(file, 16);
+      handleVideoLoaded(analyzed.objectUrl, file, analyzed.result, analyzed.frames);
+    } catch (err) {
+      setActionKind('err');
+      setActionMsg(err instanceof Error ? err.message : 'Could not load that video file.');
+    } finally {
+      setActionBusy(false);
+      e.target.value = '';
+    }
+  };
 
   const handlePhotoLoaded = useCallback(
     (img: HTMLImageElement, fileName: string) => {
@@ -117,6 +177,43 @@ export function App() {
     [updateParams]
   );
 
+  const handleKeepWallpaper = useCallback(
+    async (overrideParams?: StudioParams) => {
+      const active = overrideParams ?? params;
+      setActionBusy(true);
+      try {
+        if (active.sourceMode === 'video' && videoFile && !overrideParams) {
+          setActionMsg(`Applying "${videoFile.name}" to your Desktop & Lock Screen…`);
+          setActionKind('ok');
+          const res = await keepVideoWallpaper(videoFile, active);
+          setActionKind(res.ok ? 'ok' : 'err');
+          setActionMsg(res.message);
+        } else {
+          const url = buildWallpaperPlayerUrl(origin, active);
+          const res = await keepShaderWallpaper(url, active);
+          setActionKind(res.ok ? 'ok' : 'err');
+          setActionMsg(res.message);
+        }
+        await refreshBridge();
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [origin, params, videoFile, refreshBridge]
+  );
+
+  const handleDeleteWallpaper = useCallback(async () => {
+    setActionBusy(true);
+    try {
+      const res = await deleteWallpaper();
+      setActionKind(res.ok ? 'ok' : 'err');
+      setActionMsg(res.message);
+      await refreshBridge();
+    } finally {
+      setActionBusy(false);
+    }
+  }, [refreshBridge]);
+
   const handleLoadPack = useCallback(
     (overrides: Partial<StudioParams>) => {
       updateParams({ ...overrides, sourceMode: 'shader' });
@@ -126,7 +223,25 @@ export function App() {
     [updateParams]
   );
 
-  // Chromeless fullscreen player mode for native Windows WorkerW Edge --app
+  const handleKeepPack = useCallback(
+    async (overrides: Partial<StudioParams>) => {
+      const next = sanitizeStudioParams({ ...params, ...overrides, sourceMode: 'shader' }, params);
+      setParams(next);
+      setActiveTab('studio');
+      await handleKeepWallpaper(next);
+    },
+    [params, handleKeepWallpaper]
+  );
+
+  const handleOneClickDownload = () => {
+    triggerExeDownload();
+    setWaitingAfterDownload(true);
+    setActionKind('ok');
+    setActionMsg(
+      'Downloading LumenWall.exe — open it once (no PowerShell needed), then click Keep Wallpaper!'
+    );
+  };
+
   if (initial.isWallpaperMode) {
     return (
       <StudioCanvas
@@ -140,9 +255,10 @@ export function App() {
     );
   }
 
+  const isConnected = Boolean(bridgeHealth?.connected);
+
   return (
     <div className="relative min-h-screen w-full overflow-x-hidden bg-[#07090F] text-slate-100">
-      {/* Subtle blurred aurora ambient backdrop */}
       <div className="aurora-bg" aria-hidden="true">
         <div className="aurora-blob-cyan" />
         <div className="aurora-blob-violet" />
@@ -160,12 +276,12 @@ export function App() {
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 py-5 sm:px-6 sm:py-6">
           {activeTab === 'studio' && (
             <div className="space-y-6">
-              {/* Compact Studio Hero */}
+              {/* Compact Hero */}
               <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
                 <div>
-                  <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/10 px-2.5 py-0.5 font-mono-tech text-[10px] font-medium text-sky-200">
+                  <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-0.5 font-mono-tech text-[10px] font-medium text-emerald-200">
                     <Sparkles className="h-3 w-3" />
-                    Zero-Seam Periodic WebGL2 • WCAG 2.1 Guard • Native WorkerW
+                    100% Free • Desktop + Lock Screen • Ultra-Low Battery Eco Mode
                   </div>
                   <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
                     LumenWall Live Wallpaper Studio
@@ -178,12 +294,12 @@ export function App() {
                   </span>
                   <span className="glass-pill flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono-tech">
                     <Zap className="h-3.5 w-3.5 text-amber-300" />
-                    Battery Auto-Pause
+                    Near-0% Background Load
                   </span>
                 </div>
               </div>
 
-              {/* Studio Workbench Grid */}
+              {/* Studio Workbench */}
               <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
                 <div className="space-y-4">
                   <StudioCanvas
@@ -194,48 +310,80 @@ export function App() {
                     onContrastSample={handleContrastSample}
                   />
 
-                  {/* Quick Capability Strip */}
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('loop-lab')}
-                      className="glass-panel-subtle rounded-2xl p-3.5 text-left transition hover:border-sky-400/40"
-                    >
-                      <div className="font-mono-tech text-[10px] text-sky-300">01 • LOOP LAB</div>
-                      <div className="mt-0.5 font-display text-sm font-semibold text-white">
-                        Upload Video or Photo
+                  {/* Ultra-Simple 1-Click Action Bar */}
+                  <div className="glass-panel rounded-2xl p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                      <input
+                        ref={quickVideoInputRef}
+                        type="file"
+                        accept="video/mp4,video/webm"
+                        className="hidden"
+                        onChange={handleQuickVideoChange}
+                      />
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => quickVideoInputRef.current?.click()}
+                        className="flex items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/[0.06] px-4 py-3 text-xs font-semibold text-white transition hover:bg-white/15 sm:text-sm"
+                      >
+                        <Upload className="h-4 w-4 text-sky-300" />
+                        {videoName && params.sourceMode === 'video' ? videoName : 'Upload Video'}
+                      </button>
+
+                      {isConnected ? (
+                        <div className="grid flex-1 grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => void handleKeepWallpaper()}
+                            className="flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-[#04130D] transition hover:bg-emerald-400 disabled:opacity-60"
+                          >
+                            {actionBusy ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="h-4 w-4" />
+                            )}
+                            Keep Wallpaper
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => void handleDeleteWallpaper()}
+                            className="flex items-center justify-center gap-2 rounded-xl border border-rose-400/50 bg-rose-500/15 px-5 py-3 text-sm font-bold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-60"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                            Delete Wallpaper
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleOneClickDownload}
+                          className="flex flex-1 items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-violet-500 px-5 py-3 text-sm font-bold text-white shadow-cyan-glow transition hover:brightness-110"
+                        >
+                          <Download className="h-4 w-4" />
+                          Download LumenWall (Free — 1 Click Setup)
+                        </button>
+                      )}
+                    </div>
+
+                    {actionMsg ? (
+                      <div
+                        className={`mt-3 rounded-xl border px-3 py-2 text-xs ${
+                          actionKind === 'ok'
+                            ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                            : 'border-rose-400/35 bg-rose-500/10 text-rose-200'
+                        }`}
+                      >
+                        {actionMsg}
                       </div>
-                      <p className="mt-0.5 text-[11px] text-slate-400">
-                        MSE seam finder & Eulerian sinusoidal photo warp
+                    ) : (
+                      <p className="mt-2.5 text-[11px] text-slate-400">
+                        {isConnected
+                          ? 'Click Keep Wallpaper to save it on your Desktop, Lock Screen (visible before password) & Startup — then close this site anytime.'
+                          : 'Download LumenWall.exe once and open it — no PowerShell, no coding. After that, Keep & Delete work directly in 1 click.'}
                       </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('marketplace')}
-                      className="glass-panel-subtle rounded-2xl p-3.5 text-left transition hover:border-violet-400/40"
-                    >
-                      <div className="font-mono-tech text-[10px] text-violet-300">02 • MARKETPLACE</div>
-                      <div className="mt-0.5 font-display text-sm font-semibold text-white">
-                        Creator Packs & 80/20 Split
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-slate-400">
-                        Instant shader presets & transparent revenue calculator
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConnectOpen(true)}
-                      className="glass-panel-subtle rounded-2xl p-3.5 text-left transition hover:border-emerald-400/40"
-                    >
-                      <div className="font-mono-tech text-[10px] text-emerald-300">03 • WORKERW</div>
-                      <div className="mt-0.5 flex items-center gap-1.5 font-display text-sm font-semibold text-white">
-                        <MonitorPlay className="h-3.5 w-3.5 text-emerald-300" />
-                        Native Windows Engine
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-slate-400">
-                        Embed behind desktop icons with fullscreen pause
-                      </p>
-                    </button>
+                    )}
                   </div>
                 </div>
 
@@ -253,29 +401,37 @@ export function App() {
             <LoopOptimizerPanel
               onVideoLoaded={handleVideoLoaded}
               onPhotoLoaded={handlePhotoLoaded}
+              onKeepVideo={() => void handleKeepWallpaper()}
               onResetToShader={() => {
                 updateParams({ sourceMode: 'shader' });
                 setActiveTab('studio');
               }}
               frames={frames}
               loopWindow={loopWindow}
+              activeVideoName={videoName}
               activePhotoName={photoName}
               sourceMode={params.sourceMode}
+              isConnected={isConnected}
+              isBusy={actionBusy}
             />
           )}
 
-          {activeTab === 'marketplace' && <MarketplaceSection onLoadPack={handleLoadPack} />}
-
-          {activeTab === 'research' && <ResearchViewer />}
+          {activeTab === 'marketplace' && (
+            <MarketplaceSection
+              onLoadPack={handleLoadPack}
+              onKeepPack={(overrides) => void handleKeepPack(overrides)}
+              isConnected={isConnected}
+            />
+          )}
         </main>
 
         <footer className="mt-10 border-t border-white/10 px-4 py-5 text-center text-xs text-slate-400 sm:px-6">
           <div className="mx-auto flex max-w-[1440px] flex-col items-center justify-between gap-2 sm:flex-row">
             <span>
-              <strong className="font-display text-slate-200">LumenWall Studio</strong> — Seamless Periodic WebGL2 & Native Windows WorkerW Engine
+              <strong className="font-display text-slate-200">LumenWall</strong> — Free Live Wallpaper for Windows Desktop & Lock Screen
             </span>
             <span className="font-mono-tech text-[11px]">
-              35-Paper Research Basis • Dual-Layer OS Wallpaper • Bridge 127.0.0.1:47890
+              100% Free • Ultra-Low Battery Eco Mode • Desktop & Lock Screen
             </span>
           </div>
         </footer>
@@ -284,9 +440,13 @@ export function App() {
       <DesktopConnectModal
         open={connectOpen}
         onClose={() => setConnectOpen(false)}
-        params={params}
         bridgeHealth={bridgeHealth}
         onHealthUpdate={setBridgeHealth}
+        onKeep={() => handleKeepWallpaper()}
+        onDelete={handleDeleteWallpaper}
+        isBusy={actionBusy}
+        statusMsg={actionMsg}
+        statusKind={actionKind}
       />
     </div>
   );

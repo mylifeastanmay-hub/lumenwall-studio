@@ -54,7 +54,7 @@ export interface MarketplacePack {
   rating: number;
   shaderId: ShaderId;
   previewGradient: string;
-  badge: 'Included' | 'Pro Pack' | 'Creator Drop';
+  badge: 'Free' | 'Included' | 'Pro Pack' | 'Creator Drop';
   description: string;
   presetOverrides: Partial<StudioParams>;
 }
@@ -129,6 +129,9 @@ export interface BridgeHealth {
   attached?: boolean;
   attachMode?: string | null;
   osWallpaperSynced?: boolean;
+  lockscreenSynced?: boolean;
+  kept?: boolean;
+  deleted?: boolean;
   paused?: boolean;
   pauseReason?: string | null;
   activeUrl?: string | null;

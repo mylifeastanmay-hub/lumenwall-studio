@@ -62,3 +62,30 @@
 - Pass 5 PASSED: /api/pause (manual), /api/resume, /api/restore-wallpaper (restored Screenshot 2026-11-04 224139.png in HKCU registry), /api/apply obsidian-prism re-synced os_wallpaper.png; temp verify_test.mp4 deleted.
 - Tests & build PASSED: pytest 24/24 (1.22s), vitest 13/13 (1.52s), tsc --noEmit 0 err, vite build clean (index-DUfyuaEe.js 375.35 kB).
 - CodeRabbit review completed (1 major finding): restored QWidget.paintEvent fallback drawing _current_bgra when _use_native_canvas is False.
+
+[2026-12-26] Stage 10 — LumenWall v4.0 Zero-PowerShell Single-EXE Consumer Release:
+- Removed Research tab/viewer from active UI, made all 6 wallpaper packs 100% Free, removed pricing tiers & revenue calculator.
+- Simplified UI to a single Download LumenWall.exe (Free) button, auto-polling connection, quick Upload Video bar, and Keep Wallpaper / Delete Wallpaper controls.
+- Upgraded desktop/lumenwall_engine.py to v4.0.0:
+  * Eco Mode: BELOW_NORMAL_PRIORITY_CLASS, IsZoomed occlusion pause (window_covered), Windows Battery Saver pause, 640x360 FBO, 1280x720 video cap, 24fps AC / 15fps battery pacing.
+  * WinRT Lock Screen Sync: non-admin backup_original_lockscreen, set_os_lockscreen_wallpaper, restore_original_lockscreen so LumenWall shows immediately at power-on before password.
+  * Rotating os_wallpaper_<uuid>.png avoids Windows Explorer/LockScreen file-lock collisions and forces instant reload.
+  * Persistent state.json + /api/keep + /api/delete + /api/upload-video?keep=1 + EXE-aware install_startup(exe_override=...).
+- Upgraded desktop/lumenwall_app.py into self-installing single-EXE app (copies to %LOCALAPPDATA%\LumenWall\LumenWall.exe, registers Run key, lumenwall:// protocol, Desktop & Start Menu shortcuts, single-instance guard).
+- Built desktop/dist/LumenWall.exe (92.45 MB) with PyInstaller 6.22.3 (lean exclusions, gitignored).
+- Fixed two real hardware bugs caught during testing: (1) install_startup used source EXE path instead of dest_exe; (2) video keyframe sync failed when overwriting locked os_wallpaper.png in-place.
+- Verified on real Windows 11 25H2 hardware:
+  * Check 1: Self-installed to %LOCALAPPDATA%\LumenWall\LumenWall.exe, RUN_KEY fixed to installed path, PROTO_KEY + shortcuts created, /api/health v4.0.0 200 OK.
+  * Check 2: POST /api/keep (obsidian-prism) synced Desktop + LockScreen (os_wp=true, lockscreen=true), state.json saved, live desktop motion confirmed.
+  * Check 3: POST /api/upload-video?keep=1 synced video Desktop + LockScreen (kept=true, os_wp=true, ls=true, os_wallpaper_42811804.png).
+  * Check 4: Eco Mode verified (PRIO=BelowNormal, MEM_MB=142.4, CPU_DELTA_2S=0.000s when window_covered).
+  * Check 5: POST /api/delete restored Desktop (Screenshot 2026-11-04 224139.png) & LockScreen (img100.jpg), removed Run key, deleted state.json & all temp videos. Re-kept obsidian-prism.
+- Tests & build PASSED: pytest 25/25 (0.83s), vitest 13/13 (1.09s), tsc --noEmit 0 err, vite build clean (232.88 kB JS).
+- CodeRabbit review remediated (all 6 major + 4 minor fixes):
+  * Durable kept_* video filenames (never deleted by _release_video on shader switch/quit).
+  * _is_owned_generated_wallpaper guard in both backup helpers + manifest merge preserving original_lockscreen.
+  * Operation-level _op_lock (RLock) serializing apply, keep, and delete_wallpaper.
+  * _terminate_process() called inside delete_wallpaper() for Edge backend.
+  * Strict Origin + Sec-Fetch-Site authorization (403) + JSON Content-Type check (415) on persistent mutation routes; narrowed CORS to lumenwall-studio*.vercel.app.
+  * Separate engine.inactive state for empty --background startup + engine.stopped -> do_quit() shutdown watcher for clean EXE self-replacement.
+  * Restored QWidget fallback hide/show, tray Keep uses engine.keep(), delete reports exact restore booleans, modal panel max-h-[90vh] overflow-y-auto.

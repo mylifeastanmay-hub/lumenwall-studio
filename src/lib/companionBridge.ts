@@ -1,12 +1,11 @@
-import rawEngineSource from '../../desktop/lumenwall_engine.py?raw';
-import rawAppSource from '../../desktop/lumenwall_app.py?raw';
-import rawInstallerSource from '../../desktop/Install-LumenWall.ps1?raw';
 import type { BridgeHealth, StudioParams } from '../types/studio';
 import { isSafeHttpUrl, serializePresetConfig } from './validation';
 
 export const BRIDGE_BASE_URL = 'http://127.0.0.1:47890';
+export const EXE_DOWNLOAD_URL =
+  'https://github.com/mylifeastanmay-hub/lumenwall-studio/releases/download/v4.0.0/LumenWall.exe';
 
-export async function probeBridgeHealth(timeoutMs = 1800): Promise<BridgeHealth> {
+export async function probeBridgeHealth(timeoutMs = 1500): Promise<BridgeHealth> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -24,11 +23,14 @@ export async function probeBridgeHealth(timeoutMs = 1800): Promise<BridgeHealth>
     const data = (await res.json()) as Record<string, unknown>;
     return {
       connected: true,
-      version: typeof data.version === 'string' ? data.version : '3.0.0',
+      version: typeof data.version === 'string' ? data.version : '4.0.0',
       backend: typeof data.backend === 'string' ? data.backend : undefined,
       attached: Boolean(data.attached),
       attachMode: typeof data.attach_mode === 'string' ? data.attach_mode : null,
       osWallpaperSynced: Boolean(data.os_wallpaper_synced),
+      lockscreenSynced: Boolean(data.lockscreen_synced),
+      kept: Boolean(data.kept),
+      deleted: Boolean(data.deleted),
       paused: Boolean(data.paused),
       pauseReason: typeof data.pause_reason === 'string' ? data.pause_reason : null,
       activeUrl: typeof data.active_url === 'string' ? data.active_url : null,
@@ -39,7 +41,7 @@ export async function probeBridgeHealth(timeoutMs = 1800): Promise<BridgeHealth>
     return {
       connected: false,
       checkedAt: Date.now(),
-      error: err instanceof Error ? err.message : 'Bridge unreachable',
+      error: err instanceof Error ? err.message : 'App not running',
     };
   } finally {
     window.clearTimeout(timer);
@@ -51,9 +53,8 @@ export async function applyPresetToBridge(
   params: StudioParams
 ): Promise<{ ok: boolean; message: string }> {
   if (!isSafeHttpUrl(targetUrl)) {
-    return { ok: false, message: 'Invalid target URL (only http/https allowed).' };
+    return { ok: false, message: 'Invalid target URL.' };
   }
-
   try {
     const res = await fetch(`${BRIDGE_BASE_URL}/api/apply`, {
       method: 'POST',
@@ -67,15 +68,114 @@ export async function applyPresetToBridge(
     if (!res.ok || data.ok === false) {
       return {
         ok: false,
-        message: typeof data.error === 'string' ? data.error : `Bridge rejected request (${res.status}).`,
+        message: typeof data.error === 'string' ? data.error : 'Could not preview wallpaper.',
       };
     }
-    return { ok: true, message: 'Live wallpaper applied behind your Windows desktop icons!' };
+    return { ok: true, message: 'Previewing live on your desktop!' };
   } catch (err) {
     return {
       ok: false,
-      message: err instanceof Error ? err.message : 'Could not contact local LumenWall bridge.',
+      message: err instanceof Error ? err.message : 'Open LumenWall.exe first.',
     };
+  }
+}
+
+export async function keepShaderWallpaper(
+  targetUrl: string,
+  params: StudioParams
+): Promise<{ ok: boolean; message: string }> {
+  if (!isSafeHttpUrl(targetUrl)) {
+    return { ok: false, message: 'Invalid wallpaper URL.' };
+  }
+  try {
+    const res = await fetch(`${BRIDGE_BASE_URL}/api/keep`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: targetUrl,
+        preset: serializePresetConfig(params),
+      }),
+    });
+    const data = (await res.json()) as Record<string, unknown>;
+    if (!res.ok || data.ok === false) {
+      return {
+        ok: false,
+        message: typeof data.error === 'string' ? data.error : 'Could not keep wallpaper.',
+      };
+    }
+    return {
+      ok: true,
+      message:
+        'Kept! Active on your Desktop, Lock Screen & Startup — you can safely close this website.',
+    };
+  } catch {
+    return {
+      ok: false,
+      message: 'Please download and open LumenWall.exe once first.',
+    };
+  }
+}
+
+export async function keepVideoWallpaper(
+  file: File,
+  params: StudioParams
+): Promise<{ ok: boolean; message: string }> {
+  const MAX_BYTES = 80 * 1024 * 1024;
+  if (file.size <= 0 || file.size > MAX_BYTES) {
+    return {
+      ok: false,
+      message: 'Video must be under 80 MB (.mp4 or .webm).',
+    };
+  }
+  try {
+    const res = await fetch(`${BRIDGE_BASE_URL}/api/upload-video?keep=1`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-LumenWall-Scrim': params.scrimOpacity.toFixed(2),
+      },
+      body: file,
+    });
+    const data = (await res.json()) as Record<string, unknown>;
+    if (!res.ok || data.ok === false) {
+      return {
+        ok: false,
+        message: typeof data.error === 'string' ? data.error : 'Could not apply video wallpaper.',
+      };
+    }
+    return {
+      ok: true,
+      message:
+        'Kept! Your video is now live on your Desktop, Lock Screen & Startup — you can close this website.',
+    };
+  } catch {
+    return {
+      ok: false,
+      message: 'Please download and open LumenWall.exe once first.',
+    };
+  }
+}
+
+export async function deleteWallpaper(): Promise<{ ok: boolean; message: string }> {
+  try {
+    const res = await fetch(`${BRIDGE_BASE_URL}/api/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const data = (await res.json()) as Record<string, unknown>;
+    if (!res.ok || data.ok === false) {
+      return {
+        ok: false,
+        message: typeof data.error === 'string' ? data.error : 'Could not delete wallpaper.',
+      };
+    }
+    return {
+      ok: true,
+      message: 'Deleted! Your original Windows Desktop & Lock Screen wallpaper are restored.',
+    };
+  } catch {
+    return { ok: false, message: 'LumenWall app is not currently open.' };
   }
 }
 
@@ -84,10 +184,10 @@ export async function sendBridgeAction(
 ): Promise<{ ok: boolean; message: string }> {
   try {
     const res = await fetch(`${BRIDGE_BASE_URL}/api/${action}`, { method: 'POST' });
-    if (!res.ok) return { ok: false, message: `Bridge returned HTTP ${res.status}` };
-    return { ok: true, message: `Sent /api/${action} to desktop engine.` };
+    if (!res.ok) return { ok: false, message: `Action failed (${res.status}).` };
+    return { ok: true, message: 'Updated!' };
   } catch {
-    return { ok: false, message: 'Local bridge is offline.' };
+    return { ok: false, message: 'LumenWall app is not currently open.' };
   }
 }
 
@@ -104,42 +204,12 @@ export function buildWallpaperPlayerUrl(baseOrigin: string, params: StudioParams
   return `${baseOrigin.replace(/\/$/, '')}/?${qs.toString()}`;
 }
 
-export function downloadTextFile(content: string, filename: string, mime = 'text/plain'): void {
-  const blob = new Blob([content], { type: `${mime};charset=utf-8` });
-  const url = URL.createObjectURL(blob);
+export function triggerExeDownload(): void {
   const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
+  a.href = EXE_DOWNLOAD_URL;
+  a.download = 'LumenWall.exe';
+  a.rel = 'noopener noreferrer';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
-/**
- * Returns the full, ready-to-run desktop/lumenwall_engine.py pre-populated
- * with the user's selected LumenWall wallpaper URL.
- */
-export function buildDownloadableEngineScript(wallpaperUrl: string): string {
-  const safeJsonUrl = JSON.stringify(wallpaperUrl);
-  return rawEngineSource.replace(
-    /^DEFAULT_WALLPAPER_URL\s*=\s*.*$/m,
-    () => `DEFAULT_WALLPAPER_URL = ${safeJsonUrl}`
-  );
-}
-
-export function buildDownloadableAppScript(): string {
-  return rawAppSource;
-}
-
-/**
- * Returns the full, ready-to-run desktop/Install-LumenWall.ps1 pre-populated
- * with the user's selected LumenWall wallpaper URL.
- */
-export function buildDownloadableInstallerScript(wallpaperUrl: string): string {
-  const safePsUrl = wallpaperUrl.replace(/`/g, '``').replace(/"/g, '`"').replace(/\$/g, '`$');
-  return rawInstallerSource.replace(
-    /\[string\]\$WallpaperUrl\s*=\s*"[^"]*"/,
-    () => `[string]$WallpaperUrl = "${safePsUrl}"`
-  );
 }
