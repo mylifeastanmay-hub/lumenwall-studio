@@ -15,7 +15,7 @@ import {
   BatteryCharging,
   Volume2,
 } from 'lucide-react';
-import type { ContrastReport, LoopWindowResult, StudioParams } from '../types/studio';
+import type { ContrastReport, StudioParams } from '../types/studio';
 import { LumenWallRenderer } from '../lib/webglStudio';
 import { sampleCanvasContrast } from '../lib/contrastAnalyzer';
 
@@ -23,7 +23,6 @@ interface StudioCanvasProps {
   params: StudioParams;
   photoImage: HTMLImageElement | null;
   videoUrl: string | null;
-  loopWindow: LoopWindowResult | null;
   onContrastSample: (report: ContrastReport) => void;
   fullscreenPlayer?: boolean;
 }
@@ -40,7 +39,6 @@ export function StudioCanvas({
   params,
   photoImage,
   videoUrl,
-  loopWindow,
   onContrastSample,
   fullscreenPlayer = false,
 }: StudioCanvasProps) {
@@ -99,20 +97,6 @@ export function StudioCanvas({
   useEffect(() => {
     rendererRef.current?.setPhoto(photoImage);
   }, [photoImage]);
-
-  // Enforce optimal loop window during video playback
-  useEffect(() => {
-    const vid = videoRef.current;
-    if (!vid || params.sourceMode !== 'video' || !videoUrl) return;
-    const onTimeUpdate = () => {
-      if (!loopWindow) return;
-      if (vid.currentTime >= loopWindow.endSec || vid.currentTime < loopWindow.startSec - 0.1) {
-        vid.currentTime = loopWindow.startSec;
-      }
-    };
-    vid.addEventListener('timeupdate', onTimeUpdate);
-    return () => vid.removeEventListener('timeupdate', onTimeUpdate);
-  }, [loopWindow, params.sourceMode, videoUrl]);
 
   // Main WebGL2 render loop + cleanup on unmount
   useEffect(() => {
@@ -297,7 +281,7 @@ export function StudioCanvas({
           <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-8 items-center justify-between border-t border-white/15 bg-[#07090F]/55 px-3 backdrop-blur-xl sm:h-10 sm:px-4">
             <div className="hidden items-center gap-1.5 font-mono-tech text-[10px] text-slate-300 sm:flex">
               <Monitor className="h-3.5 w-3.5 text-sky-300" />
-              <span>WorkerW Safe Zone</span>
+              <span>Desktop Preview</span>
             </div>
             <div className="mx-auto flex items-center gap-2 sm:mx-0">
               <span className="flex h-5 w-5 items-center justify-center rounded bg-sky-500/30 text-sky-200 sm:h-6 sm:w-6">
@@ -342,8 +326,8 @@ export function StudioCanvas({
 
           <span className="glass-pill flex items-center gap-1 rounded-lg px-2 py-1 font-mono-tech text-[10px] text-slate-200">
             <Repeat className="h-3 w-3 text-violet-300" />
-            {params.sourceMode === 'video' && loopWindow
-              ? `${loopWindow.durationSec.toFixed(1)}s MSE`
+            {params.sourceMode === 'video' && videoUrl
+              ? 'Full Video'
               : `${params.loopPeriod}s • θ=${Math.round(phaseReadout * 360)}°`}
           </span>
 

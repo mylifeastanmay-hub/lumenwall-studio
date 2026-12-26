@@ -87,3 +87,7 @@
 - [x] Add `.vercelignore` and update `.gitignore` for macOS build outputs (`*.dmg`, `desktop/dist-mac/`, `desktop/build-mac/`)
 - [x] Add auto-detected Windows (`.exe`) & Mac (`.dmg`) download options with plain-English instructions in `companionBridge.ts`, `DesktopConnectModal.tsx`, `Navbar.tsx`, and `App.tsx`
 - [x] Pass `pytest` (26/26), `vitest` (13/13), `tsc --noEmit` (0 errors), `vite build` (235.97 kB JS); manual security check completed (CodeRabbit CLI rate-limited: 33m reset)
+
+## Stage 12: Direct Full-Video Wallpaper Selection (No Loop Slicing)
+- [x] Remove MSE loop-window analysis, thumbnail strip, and `timeupdate` clamping from `LoopOptimizerPanel.tsx`, `StudioCanvas.tsx`, and `App.tsx`
+- [x] Select uploaded `.mp4`/`.webm` straight from start to finish (0ms `URL.createObjectURL`), and auto-apply via `keepVideoWallpaper` immediately when the desktop app is connected

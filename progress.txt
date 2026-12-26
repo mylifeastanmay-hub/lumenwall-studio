@@ -97,3 +97,8 @@
 - Updated Website UI (companionBridge.ts, Navbar.tsx, DesktopConnectModal.tsx, App.tsx) with OS auto-detection showing BOTH Windows (.exe) and Mac (.dmg) download options and plain-English instructions.
 - Tests & build PASSED: pytest 26/26 (1.74s), vitest 13/13 (1.89s), tsc --noEmit 0 err, vite build clean (235.97 kB JS).
 - CodeRabbit CLI rate-limited (33m reset); manual security audit clean (argv-safe osascript, plistlib XML serialization, HTTPS GitHub Release URLs, no tracked binaries/secrets).
+
+[2026-12-26] Stage 12 — Straight Full-Video Selection (No Loop Slicing):
+- Removed loopWindow prop, timeupdate clamping, and MSE thumbnail strip from StudioCanvas.tsx, LoopOptimizerPanel.tsx, and App.tsx.
+- Uploaded .mp4/.webm videos now load instantly via URL.createObjectURL(file) and play straight from start to finish ("Full Video" HUD pill).
+- When desktop app is connected, uploading a video immediately calls keepVideoWallpaper(file, nextParams) to apply it live on Desktop & Lock Screen.

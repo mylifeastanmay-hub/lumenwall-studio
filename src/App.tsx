@@ -13,8 +13,6 @@ import { DEFAULT_STUDIO_PARAMS } from './data/presets';
 import type {
   BridgeHealth,
   ContrastReport,
-  FrameThumbnail,
-  LoopWindowResult,
   StudioParams,
 } from './types/studio';
 import { isValidLoopPeriod, isValidShaderId, sanitizeStudioParams } from './lib/validation';
@@ -28,7 +26,6 @@ import {
   triggerDmgDownload,
   triggerExeDownload,
 } from './lib/companionBridge';
-import { analyzeVideoFile } from './lib/loopAnalyzer';
 import { Navbar, type ActiveTab } from './components/Navbar';
 import { StudioCanvas } from './components/StudioCanvas';
 import { ControlPanel } from './components/ControlPanel';
@@ -85,8 +82,6 @@ export function App() {
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoName, setVideoName] = useState<string | null>(null);
-  const [frames, setFrames] = useState<FrameThumbnail[]>([]);
-  const [loopWindow, setLoopWindow] = useState<LoopWindowResult | null>(null);
 
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
@@ -134,39 +129,51 @@ export function App() {
   }, [waitingAfterDownload, bridgeHealth?.connected, refreshBridge]);
 
   const handleVideoLoaded = useCallback(
-    (nextUrl: string, file: File, result: LoopWindowResult, nextFrames: FrameThumbnail[]) => {
+    async (nextUrl: string, file: File) => {
       setVideoUrl((prev) => {
         if (prev && prev !== nextUrl) URL.revokeObjectURL(prev);
         return nextUrl;
       });
       setVideoFile(file);
       setVideoName(file.name);
-      setLoopWindow(result);
-      setFrames(nextFrames);
-      updateParams({ sourceMode: 'video' });
+      const nextParams = sanitizeStudioParams({ ...params, sourceMode: 'video' }, params);
+      setParams(nextParams);
       setActiveTab('studio');
-      setActionKind('ok');
-      setActionMsg(`Video "${file.name}" fitted to frame! Click Keep Wallpaper to set it live.`);
+
+      if (bridgeHealth?.connected) {
+        setActionBusy(true);
+        setActionKind('ok');
+        setActionMsg(`Setting "${file.name}" straight as your live wallpaper…`);
+        try {
+          const res = await keepVideoWallpaper(file, nextParams);
+          setActionKind(res.ok ? 'ok' : 'err');
+          setActionMsg(res.message);
+          await refreshBridge();
+        } finally {
+          setActionBusy(false);
+        }
+      } else {
+        setActionKind('ok');
+        setActionMsg(
+          `Full video "${file.name}" loaded! Open LumenWall to set it straight as your wallpaper.`
+        );
+      }
     },
-    [updateParams]
+    [params, bridgeHealth?.connected, refreshBridge]
   );
 
-  const handleQuickVideoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleQuickVideoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setActionBusy(true);
-    setActionMsg(`Fitting "${file.name}" into your laptop frame…`);
-    setActionKind('ok');
-    try {
-      const analyzed = await analyzeVideoFile(file, 16);
-      handleVideoLoaded(analyzed.objectUrl, file, analyzed.result, analyzed.frames);
-    } catch (err) {
+    if (file.size <= 0 || file.size > 80 * 1024 * 1024) {
       setActionKind('err');
-      setActionMsg(err instanceof Error ? err.message : 'Could not load that video file.');
-    } finally {
-      setActionBusy(false);
+      setActionMsg('Video must be under 80 MB (.mp4 or .webm).');
       e.target.value = '';
+      return;
     }
+    const objectUrl = URL.createObjectURL(file);
+    void handleVideoLoaded(objectUrl, file);
+    e.target.value = '';
   };
 
   const handlePhotoLoaded = useCallback(
@@ -257,7 +264,6 @@ export function App() {
         params={{ ...params, showDesktopOverlay: false, showClockHud: false }}
         photoImage={null}
         videoUrl={null}
-        loopWindow={null}
         onContrastSample={() => {}}
         fullscreenPlayer
       />
@@ -316,7 +322,6 @@ export function App() {
                     params={params}
                     photoImage={photoImage}
                     videoUrl={videoUrl}
-                    loopWindow={loopWindow}
                     onContrastSample={handleContrastSample}
                   />
 
@@ -419,15 +424,13 @@ export function App() {
 
           {activeTab === 'loop-lab' && (
             <LoopOptimizerPanel
-              onVideoLoaded={handleVideoLoaded}
+              onVideoLoaded={(url, file) => void handleVideoLoaded(url, file)}
               onPhotoLoaded={handlePhotoLoaded}
               onKeepVideo={() => void handleKeepWallpaper()}
               onResetToShader={() => {
                 updateParams({ sourceMode: 'shader' });
                 setActiveTab('studio');
               }}
-              frames={frames}
-              loopWindow={loopWindow}
               activeVideoName={videoName}
               activePhotoName={photoName}
               sourceMode={params.sourceMode}

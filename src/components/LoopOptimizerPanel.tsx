@@ -3,26 +3,18 @@ import {
   CheckCircle2,
   Film,
   Image as ImageIcon,
-  Loader2,
   RotateCcw,
   Sparkles,
   Upload,
 } from 'lucide-react';
-import type { FrameThumbnail, LoopWindowResult } from '../types/studio';
-import { analyzeVideoFile } from '../lib/loopAnalyzer';
+
+const MAX_VIDEO_BYTES = 80 * 1024 * 1024;
 
 interface LoopOptimizerPanelProps {
-  onVideoLoaded: (
-    videoUrl: string,
-    file: File,
-    result: LoopWindowResult,
-    frames: FrameThumbnail[]
-  ) => void;
+  onVideoLoaded: (videoUrl: string, file: File) => void;
   onPhotoLoaded: (img: HTMLImageElement, fileName: string) => void;
   onKeepVideo?: () => void;
   onResetToShader: () => void;
-  frames: FrameThumbnail[];
-  loopWindow: LoopWindowResult | null;
   activeVideoName: string | null;
   activePhotoName: string | null;
   sourceMode: 'shader' | 'video' | 'photo';
@@ -35,8 +27,6 @@ export function LoopOptimizerPanel({
   onPhotoLoaded,
   onKeepVideo,
   onResetToShader,
-  frames,
-  loopWindow,
   activeVideoName,
   activePhotoName,
   sourceMode,
@@ -45,23 +35,20 @@ export function LoopOptimizerPanel({
 }: LoopOptimizerPanelProps) {
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
-  const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleVideoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleVideoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setError(null);
-    setAnalyzing(true);
-    try {
-      const analyzed = await analyzeVideoFile(file, 16);
-      onVideoLoaded(analyzed.objectUrl, file, analyzed.result, analyzed.frames);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not open that video file.');
-    } finally {
-      setAnalyzing(false);
+    if (file.size <= 0 || file.size > MAX_VIDEO_BYTES) {
+      setError('Video must be under 80 MB (.mp4 or .webm).');
       e.target.value = '';
+      return;
     }
+    const objectUrl = URL.createObjectURL(file);
+    onVideoLoaded(objectUrl, file);
+    e.target.value = '';
   };
 
   const handlePhotoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -88,13 +75,13 @@ export function LoopOptimizerPanel({
         <div>
           <span className="mb-1 inline-flex items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/10 px-2.5 py-0.5 font-mono-tech text-[10px] font-medium text-sky-200">
             <Sparkles className="h-3 w-3" />
-            Automatic Framing • Smooth Loop
+            Full Video • No Trimming or Slicing
           </span>
           <h2 className="font-display text-xl font-bold text-white sm:text-2xl">
-            Turn Any Video or Photo into Your Laptop Wallpaper
+            Set Any Video or Photo Straight as Your Wallpaper
           </h2>
           <p className="mt-1 max-w-2xl text-sm text-slate-300">
-            Choose a video or photo from your computer. LumenWall automatically fits it to your screen and sets it behind your icons with ultra-low battery usage.
+            Choose a video or photo from your computer. Your full video plays straight from start to finish behind your icons — no cropping, no loop slicing.
           </p>
         </div>
 
@@ -121,7 +108,7 @@ export function LoopOptimizerPanel({
               Upload Your Video (.mp4 / .webm)
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-300">
-              Automatically fits your video inside the laptop frame and finds the smoothest seamless loop point.
+              Selects your entire video straight as your live wallpaper (max 80 MB) with zero trimming or loop slicing.
             </p>
             {activeVideoName && sourceMode === 'video' && (
               <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1 font-mono-tech text-[11px] text-emerald-200">
@@ -140,21 +127,12 @@ export function LoopOptimizerPanel({
             />
             <button
               type="button"
-              disabled={analyzing}
+              disabled={isBusy}
               onClick={() => videoInputRef.current?.click()}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 px-4 py-2.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
             >
-              {analyzing ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Fitting video to frame…
-                </>
-              ) : (
-                <>
-                  <Upload className="h-4 w-4" />
-                  Choose Video File
-                </>
-              )}
+              <Upload className="h-4 w-4" />
+              Choose Video File
             </button>
 
             {sourceMode === 'video' && activeVideoName && onKeepVideo && isConnected && (
@@ -213,41 +191,6 @@ export function LoopOptimizerPanel({
       {error && (
         <div className="rounded-xl border border-rose-400/40 bg-rose-500/15 px-4 py-2.5 text-xs text-rose-200">
           {error}
-        </div>
-      )}
-
-      {loopWindow && frames.length > 0 && (
-        <div className="glass-panel rounded-2xl p-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
-            <span className="font-semibold text-white">
-              Best Loop Found: {loopWindow.startSec}s → {loopWindow.endSec}s ({loopWindow.durationSec}s)
-            </span>
-            <span className="rounded-lg bg-emerald-500/15 px-2 py-0.5 font-mono-tech text-[11px] text-emerald-200">
-              Smoothness {loopWindow.qualityPercent}%
-            </span>
-          </div>
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
-            {frames.map((f) => {
-              const inside = f.index >= loopWindow.startIndex && f.index <= loopWindow.endIndex;
-              return (
-                <div
-                  key={f.index}
-                  className={`relative w-20 shrink-0 overflow-hidden rounded-lg border transition ${
-                    inside ? 'border-sky-400/70' : 'border-white/10 opacity-40'
-                  }`}
-                >
-                  <img
-                    src={f.dataUrl}
-                    alt={`Frame ${f.index}`}
-                    className="h-12 w-full object-cover"
-                  />
-                  <div className="bg-[#07090F]/80 px-1 py-0.5 text-center font-mono-tech text-[9px] text-slate-200">
-                    {f.timeSec.toFixed(1)}s
-                  </div>
-                </div>
-              );
-            })}
-          </div>
         </div>
       )}
     </div>
