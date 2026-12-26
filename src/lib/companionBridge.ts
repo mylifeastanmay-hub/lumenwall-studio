@@ -4,6 +4,14 @@ import { isSafeHttpUrl, serializePresetConfig } from './validation';
 export const BRIDGE_BASE_URL = 'http://127.0.0.1:47890';
 export const EXE_DOWNLOAD_URL =
   'https://github.com/mylifeastanmay-hub/lumenwall-studio/releases/download/v4.0.0/LumenWall.exe';
+export const DMG_DOWNLOAD_URL =
+  'https://github.com/mylifeastanmay-hub/lumenwall-studio/releases/download/v4.0.0/LumenWall.dmg';
+
+export function detectPlatform(): 'mac' | 'windows' {
+  if (typeof navigator === 'undefined') return 'windows';
+  const ua = `${navigator.platform || ''} ${navigator.userAgent || ''}`;
+  return /mac|darwin/i.test(ua) ? 'mac' : 'windows';
+}
 
 export async function probeBridgeHealth(timeoutMs = 1500): Promise<BridgeHealth> {
   const controller = new AbortController();
@@ -208,6 +216,16 @@ export function triggerExeDownload(): void {
   const a = document.createElement('a');
   a.href = EXE_DOWNLOAD_URL;
   a.download = 'LumenWall.exe';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+export function triggerDmgDownload(): void {
+  const a = document.createElement('a');
+  a.href = DMG_DOWNLOAD_URL;
+  a.download = 'LumenWall.dmg';
   a.rel = 'noopener noreferrer';
   document.body.appendChild(a);
   a.click();

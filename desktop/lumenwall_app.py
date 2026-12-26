@@ -376,7 +376,7 @@ def run_desktop_app(
     header = QLabel("LumenWall")
     header.setObjectName("heading")
     sub = QLabel(
-        "Free • Desktop + Lock Screen • Ultra-Low Battery Eco Mode (auto-pauses when covered)"
+        "Free • Desktop & Lock Screen • Ultra-Low Battery Eco Mode"
     )
     sub.setObjectName("muted")
     main_layout.addWidget(header)

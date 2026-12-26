@@ -80,3 +80,10 @@
 - [x] Build `desktop/dist/LumenWall.exe` (92.45 MB) via `desktop/build_exe.py` (PyInstaller 6.22.3) and gitignore binaries
 - [x] Pass `pytest` (25/25), `vitest` (13/13), `tsc --noEmit` (0 errors), `vite build` (232.88 kB JS)
 - [x] Verify all 5 live hardware checks on built `LumenWall.exe` (self-install, Lock Screen + Desktop Keep, video upload Keep, 0.000s Eco CPU delta when covered, full Delete restore/cleanup)
+
+## Stage 11: Native macOS `.dmg` Support & GitHub Actions Build
+- [x] Add macOS desktop/startup/storage/window-level support in `desktop/lumenwall_engine.py` (`~/Library/Application Support/LumenWall`, `os.nice(5)`, `osascript` argv-safe wallpaper set/get, `LaunchAgents` plist, `kCGDesktopWindowLevel` NSWindow attach)
+- [x] Add `.github/workflows/build-macos-dmg.yml` to build `LumenWall.app` + `LumenWall.dmg` on `macos-latest` and upload directly to GitHub Release `v4.0.0`
+- [x] Add `.vercelignore` and update `.gitignore` for macOS build outputs (`*.dmg`, `desktop/dist-mac/`, `desktop/build-mac/`)
+- [x] Add auto-detected Windows (`.exe`) & Mac (`.dmg`) download options with plain-English instructions in `companionBridge.ts`, `DesktopConnectModal.tsx`, `Navbar.tsx`, and `App.tsx`
+- [x] Pass `pytest` (26/26), `vitest` (13/13), `tsc --noEmit` (0 errors), `vite build` (235.97 kB JS); manual security check completed (CodeRabbit CLI rate-limited: 33m reset)

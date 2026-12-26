@@ -139,10 +139,25 @@ class POINT(ctypes.Structure):
 # ---------------------------------------------------------------------------
 
 def default_storage_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "LumenWall"
     local_app = os.environ.get("LOCALAPPDATA")
     if local_app:
         return Path(local_app) / "LumenWall"
     return Path(tempfile.gettempdir()) / "LumenWall"
+
+
+def default_macos_launch_agent_path() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / "com.lumenwall.app.plist"
+
+
+def build_macos_launch_agent_plist(exe_path: Path, port: int = DEFAULT_BRIDGE_PORT) -> dict[str, Any]:
+    return {
+        "Label": "com.lumenwall.app",
+        "ProgramArguments": [str(Path(exe_path).expanduser()), "--background", "--port", str(int(port))],
+        "RunAtLoad": True,
+        "KeepAlive": False,
+    }
 
 
 def default_video_storage_dir() -> Path:
@@ -163,6 +178,12 @@ def default_state_path() -> Path:
 
 def set_low_process_priority() -> bool:
     """Lower process scheduling priority so LumenWall never competes with user apps."""
+    if sys.platform == "darwin":
+        try:
+            os.nice(5)
+            return True
+        except Exception:
+            return False
     if sys.platform != "win32":
         return False
     try:
@@ -401,6 +422,19 @@ def has_native_pyqt6() -> bool:
 # ---------------------------------------------------------------------------
 
 def get_current_os_wallpaper() -> Optional[str]:
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["osascript", "-e", 'tell application "System Events" to get picture of desktop 1'],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip()
+        except Exception:
+            pass
+        return None
     if sys.platform != "win32":
         return None
     import winreg
@@ -581,13 +615,33 @@ def render_keyframe_png(
 
 def set_os_static_wallpaper(image_path: Path) -> bool:
     """
-    Replace the actual Windows OS wallpaper via SystemParametersInfoW(SPI_SETDESKWALLPAPER).
-    Updates HKCU\\Control Panel\\Desktop\\WallPaper & Personalization settings immediately.
+    Replace the actual OS wallpaper (Windows SPI_SETDESKWALLPAPER or macOS System Events).
     """
-    if sys.platform != "win32":
-        return False
     target = str(image_path.resolve(strict=False))
     if not Path(target).is_file():
+        return False
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    'tell application "System Events" to tell every desktop to set picture to POSIX file (item 1 of argv)',
+                    "-e",
+                    "end run",
+                    "--",
+                    target,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            return proc.returncode == 0
+        except Exception:
+            return False
+    if sys.platform != "win32":
         return False
     u32 = ctypes.windll.user32
     u32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
@@ -1078,8 +1132,18 @@ def install_startup(
     port: int = DEFAULT_BRIDGE_PORT,
     exe_override: Optional[Path] = None,
 ) -> str:
+    if sys.platform == "darwin":
+        import plistlib
+
+        exe_target = Path(exe_override) if exe_override is not None else Path(sys.executable)
+        plist_path = default_macos_launch_agent_path()
+        plist_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = build_macos_launch_agent_plist(exe_target, port=port)
+        with plist_path.open("wb") as fh:
+            plistlib.dump(payload, fh)
+        return str(plist_path)
     if sys.platform != "win32":
-        raise RuntimeError("Startup registry persistence is Windows-only.")
+        raise RuntimeError("Startup persistence is Windows/macOS-only.")
     import winreg
 
     if exe_override is not None:
@@ -1099,8 +1163,17 @@ def install_startup(
 
 
 def uninstall_startup() -> bool:
+    if sys.platform == "darwin":
+        plist_path = default_macos_launch_agent_path()
+        try:
+            if plist_path.is_file():
+                plist_path.unlink(missing_ok=True)
+                return True
+        except Exception:
+            pass
+        return False
     if sys.platform != "win32":
-        raise RuntimeError("Startup registry persistence is Windows-only.")
+        raise RuntimeError("Startup persistence is Windows/macOS-only.")
     import winreg
 
     try:
@@ -1109,6 +1182,54 @@ def uninstall_startup() -> bool:
         return True
     except FileNotFoundError:
         return False
+
+
+def attach_window_to_desktop_macos(widget: Any) -> Optional[dict[str, Any]]:
+    """Place a Qt QWidget's NSWindow at kCGDesktopWindowLevel behind Finder icons on macOS."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes as _ct
+        import objc  # type: ignore
+        import AppKit  # type: ignore
+        import Quartz  # type: ignore
+        from PyQt6.QtGui import QGuiApplication
+
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            geom = screen.geometry()
+            widget.setGeometry(geom)
+            vw, vh = geom.width(), geom.height()
+        else:
+            vw, vh = 1920, 1080
+
+        view_ptr = int(widget.winId())
+        ns_view = objc.objc_object(c_void_p=_ct.c_void_p(view_ptr))
+        ns_win = ns_view.window()
+        if ns_win is None:
+            return None
+        level = Quartz.CGWindowLevelForKey(Quartz.kCGDesktopWindowLevelKey)
+        ns_win.setLevel_(level)
+        ns_win.setIgnoresMouseEvents_(True)
+        ns_win.setHasShadow_(False)
+        ns_win.setCanHide_(False)
+        behavior = (
+            AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
+            | AppKit.NSWindowCollectionBehaviorStationary
+            | AppKit.NSWindowCollectionBehaviorIgnoresCycle
+        )
+        ns_win.setCollectionBehavior_(behavior)
+        ns_win.orderBack_(None)
+        return {
+            "mode": "macos_desktop_level",
+            "parent_hwnd": 0,
+            "insert_after": 0,
+            "workerw_hwnd": 0,
+            "width": int(vw),
+            "height": int(vh),
+        }
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1302,18 +1423,20 @@ class LumenWallEngine:
             }
 
     def _sync_os_wallpaper(self, preset: dict[str, Any], video_path: Optional[Path]) -> None:
-        if not self.enable_desktop_attach or sys.platform != "win32":
+        if not self.enable_desktop_attach or sys.platform not in {"win32", "darwin"}:
             return
         prev_wp = self.os_wallpaper_path
         try:
             backup_original_wallpaper()
-            backup_original_lockscreen()
+            if sys.platform == "win32":
+                backup_original_lockscreen()
             _vx, _vy, vw, vh = get_virtual_screen_bounds()
-            # Use a fresh rotating filename so Windows Desktop & Lock Screen reload immediately without file-lock collisions
+            # Use a fresh rotating filename so OS Desktop & Lock Screen reload immediately without file-lock collisions
             out_png = default_storage_dir() / f"os_wallpaper_{uuid.uuid4().hex[:8]}.png"
             render_keyframe_png(preset, video_path=video_path, output_path=out_png, width=vw, height=vh)
             ok = set_os_static_wallpaper(out_png)
-            ls_ok = set_os_lockscreen_wallpaper(out_png) if ok else False
+            # macOS uses the desktop wallpaper on its Lock Screen automatically
+            ls_ok = set_os_lockscreen_wallpaper(out_png) if (ok and sys.platform == "win32") else ok
             with self._lock:
                 self.os_wallpaper_synced = ok
                 self.os_wallpaper_path = str(out_png) if ok else None
@@ -1442,7 +1565,7 @@ class LumenWallEngine:
 
             if self.enable_desktop_attach:
                 save_kept_state(state_data)
-                if sys.platform == "win32":
+                if sys.platform in {"win32", "darwin"}:
                     try:
                         install_startup(url=state_data["url"], port=self.port)
                     except Exception:
@@ -1467,9 +1590,12 @@ class LumenWallEngine:
             ok_ls = False
             restored_wp: Optional[str] = None
             restored_ls: Optional[str] = None
-            if self.enable_desktop_attach and sys.platform == "win32":
+            if self.enable_desktop_attach and sys.platform in {"win32", "darwin"}:
                 ok_wp, restored_wp = restore_original_wallpaper()
-                ok_ls, restored_ls = restore_original_lockscreen()
+                if sys.platform == "win32":
+                    ok_ls, restored_ls = restore_original_lockscreen()
+                else:
+                    ok_ls, restored_ls = ok_wp, restored_wp
                 try:
                     uninstall_startup()
                 except Exception:
@@ -1507,9 +1633,12 @@ class LumenWallEngine:
             return status
 
     def restore_wallpaper(self) -> dict[str, Any]:
-        if self.enable_desktop_attach and sys.platform == "win32":
+        if self.enable_desktop_attach and sys.platform in {"win32", "darwin"}:
             ok, orig = restore_original_wallpaper()
-            _ls_ok, orig_ls = restore_original_lockscreen()
+            if sys.platform == "win32":
+                _ls_ok, orig_ls = restore_original_lockscreen()
+            else:
+                orig_ls = orig
             with self._lock:
                 self.os_wallpaper_synced = False
                 self.os_wallpaper_path = orig if ok else None
@@ -2441,6 +2570,12 @@ def create_layered_wallpaper_widget(engine: LumenWallEngine) -> tuple[Any, Calla
             hwnd = int(widget.winId())
             widget._hwnd = hwnd
             engine.mark_attached(attach_window_to_desktop(hwnd), hwnd=hwnd)
+    elif engine.enable_desktop_attach and sys.platform == "darwin":
+        widget.show()
+        hwnd = int(widget.winId())
+        widget._hwnd = hwnd
+        info = attach_window_to_desktop_macos(widget)
+        engine.mark_attached(info, hwnd=hwnd)
     else:
         widget.show()
         hwnd = int(widget.winId())
@@ -2766,7 +2901,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             elif isinstance(url, str):
                 engine.keep(url=url, preset=preset)
 
-    if engine.backend.startswith("native") and sys.platform == "win32":
+    if engine.backend.startswith("native") and sys.platform in {"win32", "darwin"}:
         srv: Optional[ThreadingHTTPServer] = None
         if args.bridge:
             engine.start_monitor()

@@ -8,8 +8,11 @@ dist/
 dist-ssr/
 build/
 desktop/dist/
+desktop/dist-mac/
+desktop/build-mac/
 *.spec
 *.exe
+*.dmg
 *.local
 
 # Vercel

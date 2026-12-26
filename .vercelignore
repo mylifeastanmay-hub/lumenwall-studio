@@ -1,0 +1,9 @@
+desktop/dist
+desktop/build
+desktop/dist-mac
+desktop/build-mac
+*.exe
+*.dmg
+*.spec
+.pytest_cache
+__pycache__

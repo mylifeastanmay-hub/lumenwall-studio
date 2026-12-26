@@ -21,9 +21,11 @@ import { isValidLoopPeriod, isValidShaderId, sanitizeStudioParams } from './lib/
 import {
   buildWallpaperPlayerUrl,
   deleteWallpaper,
+  detectPlatform,
   keepShaderWallpaper,
   keepVideoWallpaper,
   probeBridgeHealth,
+  triggerDmgDownload,
   triggerExeDownload,
 } from './lib/companionBridge';
 import { analyzeVideoFile } from './lib/loopAnalyzer';
@@ -233,13 +235,20 @@ export function App() {
     [params, handleKeepWallpaper]
   );
 
-  const handleOneClickDownload = () => {
-    triggerExeDownload();
+  const handleOneClickDownload = (targetOs: 'windows' | 'mac') => {
+    if (targetOs === 'mac') {
+      triggerDmgDownload();
+      setActionMsg(
+        'Downloading LumenWall.dmg — drag LumenWall into Applications and open it once, then click Keep Wallpaper!'
+      );
+    } else {
+      triggerExeDownload();
+      setActionMsg(
+        'Downloading LumenWall.exe — open it once (no PowerShell needed), then click Keep Wallpaper!'
+      );
+    }
     setWaitingAfterDownload(true);
     setActionKind('ok');
-    setActionMsg(
-      'Downloading LumenWall.exe — open it once (no PowerShell needed), then click Keep Wallpaper!'
-    );
   };
 
   if (initial.isWallpaperMode) {
@@ -256,6 +265,7 @@ export function App() {
   }
 
   const isConnected = Boolean(bridgeHealth?.connected);
+  const detectedOs = useMemo(() => detectPlatform(), []);
 
   return (
     <div className="relative min-h-screen w-full overflow-x-hidden bg-[#07090F] text-slate-100">
@@ -356,14 +366,24 @@ export function App() {
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={handleOneClickDownload}
-                          className="flex flex-1 items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-violet-500 px-5 py-3 text-sm font-bold text-white shadow-cyan-glow transition hover:brightness-110"
-                        >
-                          <Download className="h-4 w-4" />
-                          Download LumenWall (Free — 1 Click Setup)
-                        </button>
+                        <div className="flex flex-1 flex-col gap-2 sm:flex-row">
+                          <button
+                            type="button"
+                            onClick={() => handleOneClickDownload(detectedOs)}
+                            className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-violet-500 px-5 py-3 text-sm font-bold text-white shadow-cyan-glow transition hover:brightness-110"
+                          >
+                            <Download className="h-4 w-4" />
+                            {detectedOs === 'mac' ? 'Download for Mac (.dmg)' : 'Download for Windows (.exe)'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOneClickDownload(detectedOs === 'mac' ? 'windows' : 'mac')}
+                            className="flex items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/[0.06] px-4 py-3 text-xs font-semibold text-white transition hover:bg-white/15 sm:text-sm"
+                          >
+                            <Download className="h-4 w-4 text-sky-300" />
+                            {detectedOs === 'mac' ? 'Windows (.exe)' : 'Mac (.dmg)'}
+                          </button>
+                        </div>
                       )}
                     </div>
 
@@ -381,7 +401,7 @@ export function App() {
                       <p className="mt-2.5 text-[11px] text-slate-400">
                         {isConnected
                           ? 'Click Keep Wallpaper to save it on your Desktop, Lock Screen (visible before password) & Startup — then close this site anytime.'
-                          : 'Download LumenWall.exe once and open it — no PowerShell, no coding. After that, Keep & Delete work directly in 1 click.'}
+                          : 'Download LumenWall.exe (Windows) or LumenWall.dmg (Mac) once and open it — no coding or terminal. After that, Keep & Delete work directly in 1 click.'}
                       </p>
                     )}
                   </div>
@@ -428,10 +448,10 @@ export function App() {
         <footer className="mt-10 border-t border-white/10 px-4 py-5 text-center text-xs text-slate-400 sm:px-6">
           <div className="mx-auto flex max-w-[1440px] flex-col items-center justify-between gap-2 sm:flex-row">
             <span>
-              <strong className="font-display text-slate-200">LumenWall</strong> — Free Live Wallpaper for Windows Desktop & Lock Screen
+              <strong className="font-display text-slate-200">LumenWall</strong> — Free Live Wallpaper for Windows &amp; macOS
             </span>
             <span className="font-mono-tech text-[11px]">
-              100% Free • Ultra-Low Battery Eco Mode • Desktop & Lock Screen
+              100% Free • Windows (.exe) &amp; macOS (.dmg) • Eco Mode
             </span>
           </div>
         </footer>

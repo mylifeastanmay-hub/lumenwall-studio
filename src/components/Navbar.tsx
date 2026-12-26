@@ -41,7 +41,7 @@ export function Navbar({
               LumenWall
             </span>
             <span className="font-mono-tech text-[10px] text-emerald-300/90">
-              100% Free • Windows
+              100% Free • Windows &amp; Mac
             </span>
           </span>
         </button>

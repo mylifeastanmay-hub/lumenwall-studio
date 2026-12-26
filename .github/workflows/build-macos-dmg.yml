@@ -1,0 +1,95 @@
+name: Build macOS DMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub release tag to upload LumenWall.dmg to"
+        required: false
+        default: "v4.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-dmg:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install PyQt6 opencv-python-headless Pillow numpy pyobjc-framework-Cocoa pyobjc-framework-Quartz pyinstaller pytest
+
+      - name: Run unit tests
+        run: python -m pytest desktop/tests/test_engine.py -v
+
+      - name: Build LumenWall.app with PyInstaller
+        run: |
+          python -m PyInstaller \
+            --noconfirm --clean --windowed --onedir \
+            --name LumenWall \
+            --osx-bundle-identifier com.lumenwall.studio \
+            --distpath desktop/dist-mac \
+            --workpath desktop/build-mac \
+            --specpath desktop/build-mac \
+            --paths desktop \
+            --hidden-import PyQt6.QtOpenGL \
+            --hidden-import PyQt6.QtGui \
+            --hidden-import PyQt6.QtWidgets \
+            --hidden-import PyQt6.QtCore \
+            --hidden-import cv2 \
+            --hidden-import PIL \
+            --hidden-import numpy \
+            --hidden-import AppKit \
+            --hidden-import Quartz \
+            --hidden-import objc \
+            --exclude-module PyQt6.QtWebEngineWidgets \
+            --exclude-module PyQt6.QtWebEngineCore \
+            --exclude-module PyQt6.QtMultimedia \
+            --exclude-module PyQt6.QtMultimediaWidgets \
+            --exclude-module PyQt6.QtQuick \
+            --exclude-module PyQt6.QtQml \
+            --exclude-module PyQt6.QtSql \
+            --exclude-module PyQt6.QtSvg \
+            --exclude-module PyQt6.QtPrintSupport \
+            --exclude-module PyQt6.QtNetwork \
+            --exclude-module PyQt6.QtBluetooth \
+            --exclude-module PyQt6.QtDesigner \
+            --exclude-module PyQt6.QtHelp \
+            --exclude-module PyQt6.QtSensors \
+            --exclude-module PyQt6.QtSerialPort \
+            --exclude-module PyQt6.QtTest \
+            --exclude-module PyQt6.QtXml \
+            --exclude-module tkinter \
+            --exclude-module matplotlib \
+            --exclude-module scipy \
+            --exclude-module pandas \
+            --exclude-module IPython \
+            --exclude-module pytest \
+            --exclude-module unittest \
+            --exclude-module pydoc \
+            desktop/lumenwall_app.py
+
+      - name: Package LumenWall.dmg
+        run: |
+          rm -rf dmg_stage LumenWall.dmg
+          mkdir -p dmg_stage
+          cp -R desktop/dist-mac/LumenWall.app dmg_stage/LumenWall.app
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "LumenWall" -srcfolder dmg_stage -ov -format UDZO LumenWall.dmg
+          ls -lh LumenWall.dmg
+
+      - name: Upload LumenWall.dmg to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.release_tag || 'v4.0.0' }}"
+          gh release upload "${TAG}" LumenWall.dmg --clobber

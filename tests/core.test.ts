@@ -24,6 +24,7 @@ import {
   sanitizeStudioParams,
 } from '../src/lib/validation';
 import { DEFAULT_STUDIO_PARAMS, MARKETPLACE_PACKS, SHADER_PRESETS } from '../src/data/presets';
+import { DMG_DOWNLOAD_URL, EXE_DOWNLOAD_URL } from '../src/lib/companionBridge';
 import { RESEARCH_GAPS, RESEARCH_PAPERS } from '../src/data/researchPapers';
 
 function solidFrame(r: number, g: number, b: number, pixels = 16): Uint8ClampedArray {
@@ -183,5 +184,7 @@ describe('validation, presets, and research integrity', () => {
     }
     expect(RESEARCH_PAPERS).toHaveLength(35);
     expect(RESEARCH_GAPS).toHaveLength(5);
+    expect(EXE_DOWNLOAD_URL.endsWith('/LumenWall.exe')).toBe(true);
+    expect(DMG_DOWNLOAD_URL.endsWith('/LumenWall.dmg')).toBe(true);
   });
 });

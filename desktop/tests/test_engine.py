@@ -277,6 +277,19 @@ class TestHtmlPlayerAndStartupCommand:
         assert "--port 47890" in cmd
         assert "https://lumenwall-studio.vercel.app/?wallpaper=1" in cmd
 
+    def test_macos_launch_agent_plist_and_storage_dir(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        plist = engine_mod.build_macos_launch_agent_plist(
+            Path("/Applications/LumenWall.app/Contents/MacOS/LumenWall"),
+            port=47890,
+        )
+        assert plist["Label"] == "com.lumenwall.app"
+        assert plist["RunAtLoad"] is True
+        assert plist["ProgramArguments"][1:] == ["--background", "--port", "47890"]
+
+        monkeypatch.setattr(engine_mod.sys, "platform", "darwin")
+        storage = engine_mod.default_storage_dir()
+        assert storage.parts[-3:] == ("Library", "Application Support", "LumenWall")
+
 
 class TestHttpBridgeEndpoints:
     def test_bridge_lifecycle_and_validation(self, tmp_path: Path) -> None:

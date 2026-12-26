@@ -9,7 +9,12 @@ import {
   Zap,
 } from 'lucide-react';
 import type { BridgeHealth } from '../types/studio';
-import { probeBridgeHealth, triggerExeDownload } from '../lib/companionBridge';
+import {
+  detectPlatform,
+  probeBridgeHealth,
+  triggerDmgDownload,
+  triggerExeDownload,
+} from '../lib/companionBridge';
 
 interface DesktopConnectModalProps {
   open: boolean;
@@ -34,7 +39,8 @@ export function DesktopConnectModal({
   statusMsg,
   statusKind,
 }: DesktopConnectModalProps) {
-  const [downloaded, setDownloaded] = useState(false);
+  const [downloadedOs, setDownloadedOs] = useState<'windows' | 'mac' | null>(null);
+  const detectedOs = detectPlatform();
 
   useEffect(() => {
     if (!open) return;
@@ -60,10 +66,16 @@ export function DesktopConnectModal({
   if (!open) return null;
 
   const connected = Boolean(bridgeHealth?.connected);
+  const activeInstructions = downloadedOs ?? detectedOs;
 
-  const handleDownload = () => {
+  const handleDownloadWin = () => {
     triggerExeDownload();
-    setDownloaded(true);
+    setDownloadedOs('windows');
+  };
+
+  const handleDownloadMac = () => {
+    triggerDmgDownload();
+    setDownloadedOs('mac');
   };
 
   return (
@@ -96,12 +108,12 @@ export function DesktopConnectModal({
           </div>
           <div>
             <h2 id="desktop-connect-title" className="font-display text-lg font-bold text-white">
-              {connected ? 'Your Laptop Is Connected' : 'Get LumenWall for Windows (Free)'}
+              {connected ? 'Your Laptop Is Connected' : 'Get LumenWall (Free)'}
             </h2>
             <p className="text-xs text-slate-400">
               {connected
                 ? 'Eco Mode active • Desktop & Lock Screen ready'
-                : 'No coding • No PowerShell • Sets itself up automatically'}
+                : 'Windows (.exe) & macOS (.dmg) • Zero coding required'}
             </p>
           </div>
         </div>
@@ -144,36 +156,83 @@ export function DesktopConnectModal({
           </div>
         ) : (
           <div className="space-y-4">
-            <button
-              type="button"
-              onClick={handleDownload}
-              className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-violet-500 px-5 py-3.5 text-sm font-bold text-white shadow-cyan-glow transition hover:brightness-110"
-            >
-              <Download className="h-5 w-5" />
-              Download LumenWall.exe (Free)
-            </button>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {detectedOs === 'mac' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadMac}
+                    className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-violet-500 px-4 py-3 text-sm font-bold text-white shadow-cyan-glow transition hover:brightness-110"
+                  >
+                    <Download className="h-4 w-4" />
+                    Mac (.dmg)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadWin}
+                    className="flex items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/[0.06] px-4 py-3 text-sm font-semibold text-white transition hover:bg-white/15"
+                  >
+                    <Download className="h-4 w-4 text-sky-300" />
+                    Windows (.exe)
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadWin}
+                    className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-violet-500 px-4 py-3 text-sm font-bold text-white shadow-cyan-glow transition hover:brightness-110"
+                  >
+                    <Download className="h-4 w-4" />
+                    Windows (.exe)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadMac}
+                    className="flex items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/[0.06] px-4 py-3 text-sm font-semibold text-white transition hover:bg-white/15"
+                  >
+                    <Download className="h-4 w-4 text-sky-300" />
+                    Mac (.dmg)
+                  </button>
+                </>
+              )}
+            </div>
 
-            <ol className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-4 text-xs leading-relaxed text-slate-200">
-              <li>
-                <strong className="text-sky-300">1.</strong> Click the download button above.
-              </li>
-              <li>
-                <strong className="text-sky-300">2.</strong> Open <strong>LumenWall.exe</strong> once — it sets itself up automatically in seconds (no PowerShell, no setup wizard).
-              </li>
-              <li>
-                <strong className="text-sky-300">3.</strong> Click <strong>Keep Wallpaper</strong> — your Desktop, Lock Screen & Startup stay updated even if you close this site.
-              </li>
-            </ol>
+            {activeInstructions === 'mac' ? (
+              <ol className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-4 text-xs leading-relaxed text-slate-200">
+                <li>
+                  <strong className="text-sky-300">1.</strong> Click <strong>Mac (.dmg)</strong> above to download <strong>LumenWall.dmg</strong>.
+                </li>
+                <li>
+                  <strong className="text-sky-300">2.</strong> Open <strong>LumenWall.dmg</strong>, drag <strong>LumenWall</strong> into <strong>Applications</strong>, and launch it once.
+                </li>
+                <li>
+                  <strong className="text-sky-300">3.</strong> Click <strong>Keep Wallpaper</strong> — your Mac Desktop &amp; Lock Screen update automatically and stay alive even after closing this site.
+                </li>
+              </ol>
+            ) : (
+              <ol className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-4 text-xs leading-relaxed text-slate-200">
+                <li>
+                  <strong className="text-sky-300">1.</strong> Click <strong>Windows (.exe)</strong> above to download <strong>LumenWall.exe</strong>.
+                </li>
+                <li>
+                  <strong className="text-sky-300">2.</strong> Open <strong>LumenWall.exe</strong> once — it sets itself up automatically in seconds (no PowerShell, no setup wizard).
+                </li>
+                <li>
+                  <strong className="text-sky-300">3.</strong> Click <strong>Keep Wallpaper</strong> — your Desktop, Lock Screen &amp; Startup stay updated even if you close this site.
+                </li>
+              </ol>
+            )}
 
-            {downloaded && (
+            {downloadedOs && (
               <div className="flex items-center gap-2 rounded-xl border border-sky-400/35 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Download started! Open LumenWall.exe and this window will connect automatically…
+                Download started ({downloadedOs === 'mac' ? 'LumenWall.dmg' : 'LumenWall.exe'})! Open LumenWall and this window will connect automatically…
               </div>
             )}
 
             <p className="text-[11px] leading-relaxed text-slate-400">
-              Windows shows your crisp LumenWall wallpaper immediately on the Lock Screen before you enter your password, then smoothly animates it once you unlock. Auto-pauses whenever you open a fullscreen or maximized app so battery impact stays near zero.
+              Your crisp LumenWall wallpaper appears immediately on the Lock Screen before you enter your password, then smoothly animates once you unlock. Auto-pauses whenever you open a fullscreen or maximized app so battery impact stays near zero.
             </p>
           </div>
         )}

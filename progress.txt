@@ -89,3 +89,11 @@
   * Strict Origin + Sec-Fetch-Site authorization (403) + JSON Content-Type check (415) on persistent mutation routes; narrowed CORS to lumenwall-studio*.vercel.app.
   * Separate engine.inactive state for empty --background startup + engine.stopped -> do_quit() shutdown watcher for clean EXE self-replacement.
   * Restored QWidget fallback hide/show, tray Keep uses engine.keep(), delete reports exact restore booleans, modal panel max-h-[90vh] overflow-y-auto.
+
+[2026-12-26] Stage 11 — Native macOS .dmg Option + GitHub Actions macOS Build:
+- Added macOS support in desktop/lumenwall_engine.py (Library/Application Support/LumenWall, os.nice(5), argv-safe osascript wallpaper get/set, LaunchAgents plistlib startup, kCGDesktopWindowLevel PyObjC/Quartz attach) and macOS-friendly title/subtitle in lumenwall_app.py.
+- Added .github/workflows/build-macos-dmg.yml (macos-latest PyInstaller onedir .app + hdiutil UDZO LumenWall.dmg + gh release upload --clobber).
+- Added .vercelignore (excludes desktop/dist, desktop/build, *.exe, *.dmg) and *.dmg in .gitignore.
+- Updated Website UI (companionBridge.ts, Navbar.tsx, DesktopConnectModal.tsx, App.tsx) with OS auto-detection showing BOTH Windows (.exe) and Mac (.dmg) download options and plain-English instructions.
+- Tests & build PASSED: pytest 26/26 (1.74s), vitest 13/13 (1.89s), tsc --noEmit 0 err, vite build clean (235.97 kB JS).
+- CodeRabbit CLI rate-limited (33m reset); manual security audit clean (argv-safe osascript, plistlib XML serialization, HTTPS GitHub Release URLs, no tracked binaries/secrets).
